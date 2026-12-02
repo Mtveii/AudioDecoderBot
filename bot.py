@@ -463,24 +463,20 @@ async def cmd_help(message: Message):
     uid = message.from_user.id if message.from_user else None
     await message.answer(get_help_text(uid), parse_mode="Markdown")
 
-async def _get_all_user_ids() -> list[int]:
+def _get_all_user_ids() -> list[int]:
     ids: list[int] = []
-    try:
-        if stats is not None:
-            # stats may expose helper; fallback to direct DB
-            pass
-    except Exception:
-        pass
     import sqlite3
     try:
         conn = sqlite3.connect(config.USAGE_DB_PATH)
-        cur = conn.execute("SELECT user_id FROM users")
-        for (uid,) in cur.fetchall():
-            try:
-                ids.append(int(uid))
-            except (TypeError, ValueError):
-                pass
-        conn.close()
+        try:
+            cur = conn.execute("SELECT user_id FROM users")
+            for (uid,) in cur.fetchall():
+                try:
+                    ids.append(int(uid))
+                except (TypeError, ValueError):
+                    pass
+        finally:
+            conn.close()
     except Exception as e:
         logger.warning(f"broadcast user list failed: {e}")
     return ids

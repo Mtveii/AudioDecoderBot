@@ -6,6 +6,7 @@ import html
 import os
 import shutil
 import psutil
+from typing import Optional
 
 
 def _html(value) -> str:
@@ -446,7 +447,7 @@ async def send_media_page(target: Message, user_id: str, page: int, edit=False, 
         await target.answer(txt, parse_mode="HTML", reply_markup=kb)
 
 @dp.callback_query(F.data.startswith("adm:"))
-async def admin_callback(cb: CallbackQuery, data: str = None):
+async def admin_callback(cb: CallbackQuery, data: Optional[str] = None):
     if not config.is_admin(cb.from_user.id if cb.from_user else 0):
         await cb.answer("Нет доступа", show_alert=False)
         return

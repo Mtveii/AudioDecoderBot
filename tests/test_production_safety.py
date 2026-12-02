@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -144,6 +145,20 @@ def test_admin_cleanup_callback_uses_callback_admin_identity(tmp_path, monkeypat
 
     assert not old_file.exists()
     assert "Удалено файлов старше 30 дней: 1" in message.responses[0]
+
+
+def test_broadcast_user_query_returns_ids_synchronously(tmp_path, monkeypatch):
+    database = tmp_path / "usage.db"
+    monkeypatch.setattr(config, "USAGE_DB_PATH", str(database))
+    conn = sqlite3.connect(database)
+    try:
+        conn.execute("CREATE TABLE users (user_id TEXT)")
+        conn.executemany("INSERT INTO users (user_id) VALUES (?)", [("123",), ("invalid",), ("456",)])
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert bot._get_all_user_ids() == [123, 456]
 
 
 def test_database_retention_prunes_events_and_bounds_transcript_cache(tmp_path, monkeypatch):
