@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 import tempfile
+import threading
 from pathlib import Path
 from collections import OrderedDict, deque
 from typing import Optional
@@ -23,7 +24,7 @@ import stt
 import summary as summary_module
 import tone as tone_module
 try:
-    import stats  # приватно, игнор via .gitignore
+    import stats
 except Exception as e:
     stats = None  # type: ignore
     logging.getLogger(__name__).warning(f"stats import failed {e} — админка отключена")
@@ -78,8 +79,10 @@ def get_help_text(user_id: Optional[int] = None) -> str:
 
 # Ограничитель параллельных транскрибаций чтобы не забить CPU (i3-1315U 8 потоков)
 transcribe_semaphore = asyncio.Semaphore(2)
+MEDIA_STORAGE_LOCK = threading.Lock()
 # Антиспам: 5 ГС/мин на юзера
 _user_times: dict[int, list[float]] = {}
+_rate_limit_checks = 0
 
 # Прекомпилированные регэкспы — оптимизация (не компилировать на каждое сообщение)
 LANG_RE = re.compile(r"^/([a-z]{2,3})(?:@\w+)?\s*$")
@@ -196,28 +199,70 @@ def _cache_text(chat_id: int, media_msg_id: Optional[int], text: str, msg_id: Op
         last_media_by_chat.pop(oldest, None)
 
 def _save_media_copy(input_path: str, user_id: int, message_id: int, media_type: str) -> Optional[str]:
-    """Сохраняет копию ГС/ВС на диск в media/YYYY-MM-DD/ — только для тебя, приватно"""
+    """Сохраняет медиа, соблюдая срок хранения и квоту диска."""
     try:
-        # определяем расширение по типу
-        ext_map = {"голосовое": "ogg", "кружок": "mp4", "видео": "mp4", "аудио": "mp3", "файл": "ogg"}
-        ext = ext_map.get(media_type, "ogg")
-        import datetime as _dt
-        # имя: media/2025-09-11/12345_67890_voice.ogg
-        date_str = _dt.datetime.now().strftime("%Y-%m-%d")
-        media_dir = Path(config.MEDIA_DIR) / date_str
-        media_dir.mkdir(parents=True, exist_ok=True)
-        # безопасное имя
-        fname = f"{user_id}_{message_id}_{media_type}.{ext}".replace(" ", "_")
-        dest = media_dir / fname
-        shutil.copy(input_path, dest)
-        return str(dest)
-    except Exception as e:
-        logger.warning(f"media save failed {e}")
+        source = Path(input_path)
+        source_size = source.stat().st_size
+        max_bytes = config.MAX_MEDIA_STORAGE_MB * 1024 * 1024
+        if source_size > max_bytes:
+            logger.warning("media copy skipped: file exceeds media storage quota")
+            return None
+
+        with MEDIA_STORAGE_LOCK:
+            root = Path(config.MEDIA_DIR)
+            date_str = datetime.datetime.now().strftime("%Y-%m-%d")
+            media_dir = root / date_str
+            media_dir.mkdir(parents=True, exist_ok=True)
+            ext = {
+                "голосовое": "ogg",
+                "кружок": "mp4",
+                "видео": "mp4",
+                "аудио": "mp3",
+                "файл": "ogg",
+            }.get(media_type, "ogg")
+            dest = media_dir / f"{user_id}_{message_id}_{media_type}.{ext}".replace(" ", "_")
+
+            existing_files = []
+            used_bytes = 0
+            for path in root.rglob("*"):
+                if path == dest or not path.is_file():
+                    continue
+                file_stat = path.stat()
+                used_bytes += file_stat.st_size
+                existing_files.append((file_stat.st_mtime, path, file_stat.st_size))
+
+            evicted = 0
+            if used_bytes + source_size > max_bytes:
+                for _, path, size in sorted(existing_files):
+                    if used_bytes + source_size <= max_bytes:
+                        break
+                    path.unlink()
+                    used_bytes -= size
+                    evicted += 1
+            if used_bytes + source_size > max_bytes:
+                logger.error("media copy skipped: unable to free space within media quota")
+                return None
+
+            shutil.copy(source, dest)
+            if evicted:
+                logger.info("media quota evicted %d older files", evicted)
+            return str(dest)
+    except OSError:
+        logger.exception("media save failed")
         return None
 
 def _is_rate_limited(user_id: int) -> bool:
+    global _rate_limit_checks
     import time
     now = time.time()
+    _rate_limit_checks += 1
+    if _rate_limit_checks % 100 == 0:
+        for uid, timestamps in list(_user_times.items()):
+            active = [timestamp for timestamp in timestamps if now - timestamp < 60]
+            if active:
+                _user_times[uid] = active
+            else:
+                _user_times.pop(uid, None)
     lst = _user_times.get(user_id, [])
     # чистим окно 60с
     lst = [t for t in lst if now - t < 60]
@@ -316,46 +361,75 @@ async def _maybe_send_daily_support(chat_id: int, user_id: int) -> None:
     except Exception:
         pass
 
-# ---------- Автоочистка старых медиа (только админ / фон) ----------
-async def _cleanup_media(days: int = config.MEDIA_RETENTION_DAYS) -> int:
-    import time
-    cutoff = time.time() - days * 86400
+# ---------- Автоочистка постоянных данных ----------
+def _cleanup_media_sync(days: int) -> tuple[int, int]:
+    with MEDIA_STORAGE_LOCK:
+        return _cleanup_media_locked(days)
+
+
+def _cleanup_media_locked(days: int) -> tuple[int, int]:
+    cutoff = time.time() - max(1, days) * 86400
     root = Path(config.MEDIA_DIR)
     removed = 0
-    if root.exists():
-        for p in root.rglob("*"):
-            if p.is_file() and p.stat().st_mtime < cutoff:
-                try:
+    failed = 0
+    if not root.exists():
+        return removed, failed
+    directories = []
+    try:
+        paths = root.rglob("*")
+        for p in paths:
+            try:
+                if p.is_file() and p.stat().st_mtime < cutoff:
                     p.unlink()
                     removed += 1
-                except Exception:
-                    pass
-        for p in sorted(root.rglob("*"), reverse=True):
-            if p.is_dir():
-                try:
-                    p.rmdir()
-                except Exception:
-                    pass
-    return removed
+                elif p.is_dir():
+                    directories.append(p)
+            except OSError:
+                failed += 1
+                logger.warning("media cleanup could not remove %s", p, exc_info=True)
+    except OSError:
+        failed += 1
+        logger.exception("media cleanup could not scan %s", root)
+    for p in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+        try:
+            p.rmdir()
+        except OSError:
+            pass
+    if removed or failed:
+        logger.info("media cleanup removed=%d failed=%d retention_days=%d", removed, failed, days)
+    return removed, failed
 
 
-async def cmd_cleanup(message: Message):  # только для админки, без публичной команды
-    if not config.is_admin(message.from_user.id if message.from_user else 0):
+async def _cleanup_media(days: int = config.MEDIA_RETENTION_DAYS) -> tuple[int, int]:
+    return await asyncio.to_thread(_cleanup_media_sync, max(1, int(days)))
+
+
+async def cmd_cleanup(message: Message, admin_id: Optional[int] = None):
+    user_id = admin_id if admin_id is not None else (message.from_user.id if message.from_user else 0)
+    if not config.is_admin(user_id):
         return
     parts = (message.text or "").split()
     days = config.MEDIA_RETENTION_DAYS
     if len(parts) > 1 and parts[1].isdigit():
         days = max(1, int(parts[1]))
-    removed = await _cleanup_media(days)
-    await message.answer(f"🧹 Удалено файлов старше {days} дней: {removed}")
+    removed, failed = await _cleanup_media(days)
+    await message.answer(f"🧹 Удалено файлов старше {days} дней: {removed}; ошибок: {failed}")
 
 
 async def _cleanup_loop():
     while True:
         try:
-            await _cleanup_media(config.MEDIA_RETENTION_DAYS)
+            removed, failed = await _cleanup_media(config.MEDIA_RETENTION_DAYS)
+            if stats:
+                await asyncio.to_thread(
+                    stats.prune_expired_data,
+                    config.EVENT_RETENTION_DAYS,
+                    config.CACHE_RETENTION_DAYS,
+                    config.MAX_TRANSCRIPT_CACHE_ENTRIES,
+                )
+            logger.info("scheduled cleanup complete media_removed=%d media_failed=%d", removed, failed)
         except Exception:
-            pass
+            logger.exception("scheduled cleanup failed")
         await asyncio.sleep(86400)
 
 
@@ -438,6 +512,7 @@ async def cmd_broadcast(message: Message):
             failed += 1
         await asyncio.sleep(0.05)
     await message.answer(f"📣 Отправлено: {sent}, ошибок: {failed} (всего {len(ids)}).")
+@dp.message(Command("about"))
 async def cmd_about(message: Message):
     if await _check_rate_limit(message):
         return
@@ -452,8 +527,8 @@ async def cmd_about(message: Message):
     await message.answer(
         "🤖 <b>AudioDecoderBot</b> — превращает голосовые, кружки и видео в текст.\n\n"
         "🔧 <b>Технологии:</b>\n"
-        "• STT: Groq Whisper Large v3 Turbo (бесплатно, быстро) + fallback на локальную faster-whisper\n"
-        "• LLM пост-обработка: Groq → Cerebras → Mistral → OpenAI (авто-фейловер)\n"
+        "• STT: Groq Whisper; локальный fallback можно включить отдельно\n"
+        "• Постобработка: Groq Chat; платные/внешние fallback-провайдеры выключены по умолчанию\n"
         "• 99 языков Whisper, автоопределение\n\n"
         "✨ <b>Функции:</b>\n"
         "• /ru /en /de... — язык на 1 сообщение (реплей или последнее)\n"
@@ -461,7 +536,8 @@ async def cmd_about(message: Message):
         "• /check — правка логики, маты оставляю\n"
         "• /summary — краткий пересказ 3-5 предл. (от 1 мин)\n"
         "• Кнопки под каждым результатом — без ввода команд\n\n"
-        "🆓 Бесплатно, открыто, без слежки.\n"
+        f"📁 Медиа хранятся до {config.MEDIA_RETENTION_DAYS} дней, история — до "
+        f"{config.EVENT_RETENTION_DAYS} дней, кэш транскрипций — до {config.CACHE_RETENTION_DAYS} дней.\n"
         "Если проект полезен — можно поддержать разработку ☕ (полностью добровольно)",
         parse_mode="HTML",
         reply_markup=kb,
@@ -704,18 +780,23 @@ async def act_callback(cb: CallbackQuery):
             try:
                 tg_file = await bot.get_file(file_id)
                 await bot.download_file(tg_file.file_path, destination=tmp_path)
-                # лимит 20MB как в process_transcription
-                try:
-                    size_mb = Path(tmp_path).stat().st_size / 1024 / 1024
-                    if size_mb > config.MAX_FILE_SIZE_MB:
-                        await cb.message.edit_text(
-                            f"❌ Файл слишком большой ({size_mb:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB",
-                            reply_markup=_result_kb(msg_id),
-                        )
-                        return
-                except Exception:
-                    pass
-                text = await stt.transcribe_file(tmp_path, lang_override=lang_code)
+                size_mb = Path(tmp_path).stat().st_size / 1024 / 1024
+                if size_mb > config.MAX_FILE_SIZE_MB:
+                    await cb.message.edit_text(
+                        f"❌ Файл слишком большой ({size_mb:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB",
+                        reply_markup=_result_kb(msg_id),
+                    )
+                    return
+                duration = await stt.get_audio_duration(tmp_path)
+                if duration and duration > config.MAX_INPUT_DURATION_SEC:
+                    limit_mins = config.MAX_INPUT_DURATION_SEC // 60
+                    await cb.message.edit_text(
+                        f"❌ Слишком длинное аудио (>{limit_mins} мин). Пришлите короче",
+                        reply_markup=_result_kb(msg_id),
+                    )
+                    return
+                async with transcribe_semaphore:
+                    text = await stt.transcribe_file(tmp_path, lang_override=lang_code)
                 if not text:
                     await cb.message.edit_text(f"❌ Пусто после {lang_code}", reply_markup=_result_kb(msg_id))
                     return
@@ -800,54 +881,47 @@ async def handle_document(message: Message):
 
 async def process_transcription(message: Message, lang_override: Optional[str] = None, force_tone: bool = False, reply_to_message: Optional[Message] = None):
     """Скачивает файл, транскрибирует, отвечает. lang_override=None -> берёт из prefs/auto."""
-    global _last_request_at, _active_requests
-    _active_requests += 1
-    _t0 = time.time()
-    _last_request_at = datetime.datetime.now()
+    global _last_request_at, _active_requests, _request_errors
 
     # определяем file_id и имя
     file_id = None
     file_name_hint = "audio.ogg"
     description = "файл"
+    media_size = None
 
     if message.voice:
         file_id = message.voice.file_id
         file_name_hint = "voice.ogg"
         description = "голосовое"
-        # лимит Bot API 20MB, voice обычно <1MB
-        if message.voice.file_size and message.voice.file_size > config.MAX_FILE_SIZE_MB * 1024 * 1024:
-            target = reply_to_message or message
-            await target.reply(f"❌ Файл слишком большой ({message.voice.file_size/1024/1024:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB")
-            globals()["_active_requests"] = max(0, globals().get("_active_requests", 0) - 1)
-            return
+        media_size = message.voice.file_size
     elif message.video_note:
         file_id = message.video_note.file_id
         file_name_hint = "video_note.mp4"
         description = "кружок"
+        media_size = message.video_note.file_size
     elif message.video:
         file_id = message.video.file_id
         file_name_hint = "video.mp4"
         description = "видео"
-        if message.video.file_size and message.video.file_size > config.MAX_FILE_SIZE_MB * 1024 * 1024:
-            target = reply_to_message or message
-            await target.reply(f"❌ Видео слишком большое ({message.video.file_size/1024/1024:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB, попробуйте короче")
-            return
+        media_size = message.video.file_size
     elif message.audio:
         file_id = message.audio.file_id
         file_name_hint = message.audio.file_name or "audio.mp3"
         description = "аудио"
+        media_size = message.audio.file_size
     elif message.document:
         file_id = message.document.file_id
         file_name_hint = message.document.file_name or "document.mp3"
         description = "файл"
-        if message.document.file_size and message.document.file_size > config.MAX_FILE_SIZE_MB * 1024 * 1024:
-            target = reply_to_message or message
-            await target.reply(f"❌ Файл слишком большой ({message.document.file_size/1024/1024:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB")
-            globals()["_active_requests"] = max(0, globals().get("_active_requests", 0) - 1)
-            return
+        media_size = message.document.file_size
     else:
         target = reply_to_message or message
         await target.reply("❌ Неизвестный тип файла")
+        return
+
+    if media_size is not None and media_size > config.MAX_FILE_SIZE_MB * 1024 * 1024:
+        target = reply_to_message or message
+        await target.reply(f"❌ Файл слишком большой ({media_size / 1024 / 1024:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB")
         return
 
     # per-user настройки — lang_override имеет приоритет (для /ru реплея последнего)
@@ -868,6 +942,10 @@ async def process_transcription(message: Message, lang_override: Optional[str] =
 
     tmpdir = tempfile.mkdtemp(prefix="tg_stt_")
     input_path = str(Path(tmpdir) / file_name_hint)
+    _active_requests += 1
+    _t0 = time.time()
+    _last_request_at = datetime.datetime.now()
+    request_succeeded = False
 
     try:
         # 1. Скачать
@@ -880,26 +958,32 @@ async def process_transcription(message: Message, lang_override: Optional[str] =
             return
 
         # проверка размера после скачки
-        size_mb = Path(input_path).stat().st_size / 1024 / 1024
         file_size_bytes = Path(input_path).stat().st_size
+        size_mb = file_size_bytes / 1024 / 1024
+        if file_size_bytes > config.MAX_FILE_SIZE_MB * 1024 * 1024:
+            await status_msg.edit_text(f"❌ Файл слишком большой ({size_mb:.1f}MB). Лимит {config.MAX_FILE_SIZE_MB}MB")
+            return
         logger.info(f"downloaded {description} {size_mb:.2f}MB -> {input_path} lang={eff_lang or 'auto'} tone={tone_enabled}")
-        # --- Слежка: сохраняем оригинал на диск (только для тебя, приватно, чистишь сам) ---
-        saved_path = None
-        try:
-            loop = asyncio.get_running_loop()
-            saved_path = await loop.run_in_executor(None, _save_media_copy, input_path, lang_uid or message.from_user.id or 0, message.message_id, description)
-            if saved_path:
-                logger.info(f"media saved {saved_path}")
-        except Exception as e:
-            logger.warning(f"media save failed {e}")
 
-        # 2. Длительность (инфо)
+        # 2. Длительность
         duration = await stt.get_audio_duration(input_path)
         if duration:
             logger.info(f"duration {duration:.1f}s")
-            if duration > 3600:
-                await status_msg.edit_text("❌ Слишком длинное аудио (>60 мин). Пришлите короче")
+            if duration > config.MAX_INPUT_DURATION_SEC:
+                limit_mins = config.MAX_INPUT_DURATION_SEC // 60
+                await status_msg.edit_text(f"❌ Слишком длинное аудио (>{limit_mins} мин). Пришлите короче")
                 return
+
+        saved_path = None
+        try:
+            user_id = lang_uid or (message.from_user.id if message.from_user else 0)
+            saved_path = await asyncio.to_thread(
+                _save_media_copy, input_path, user_id, message.message_id, description
+            )
+            if saved_path:
+                logger.info("media saved %s", saved_path)
+        except Exception:
+            logger.exception("media save failed")
 
         # 3. Транскрибация — кэш по file_id + verbose для длинных + AUTO_PROOF
         try:
@@ -1018,9 +1102,12 @@ async def process_transcription(message: Message, lang_override: Optional[str] =
         except Exception as e:
             logger.warning(f"stats log failed {e}")
         logger.info(f"done {description} -> {len(text)} chars tone={tone_enabled} lang={eff_lang or 'auto'}")
+        request_succeeded = True
 
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        if not request_succeeded:
+            _request_errors += 1
         try:
             _response_times.append(time.time() - _t0)
         except Exception:
@@ -1065,8 +1152,14 @@ async def main():
     try:
         if stats:
             stats.init_db()
+            await asyncio.to_thread(
+                stats.prune_expired_data,
+                config.EVENT_RETENTION_DAYS,
+                config.CACHE_RETENTION_DAYS,
+                config.MAX_TRANSCRIPT_CACHE_ENTRIES,
+            )
     except Exception as e:
-        logger.warning(f"stats init failed {e}")
+        logger.exception("stats initialization or retention cleanup failed: %s", e)
 
     mode = config.get_effective_mode()
     if mode == "groq":
@@ -1107,6 +1200,7 @@ async def main():
     ]
     # тебе — нужное выше, языки внизу (без дубля summary)
     admin_cmds = [
+        BotCommand(command="admin", description="📊 Админ-панель"),
         BotCommand(command="status", description="🖥 Мониторинг сервера"),
         BotCommand(command="summary", description="Краткий пересказ"),
         BotCommand(command="check", description="Перепроверить логичность (маты сохраню)"),
@@ -1139,7 +1233,11 @@ async def main():
     asyncio.create_task(_health_server())
     # polling с дропом pending апдейтов чтобы не обрабатывать старые ГС
     try:
-        await dp.start_polling(bot, drop_pending_updates=True)
+        await dp.start_polling(
+            bot,
+            drop_pending_updates=True,
+            tasks_concurrency_limit=config.UPDATE_CONCURRENCY_LIMIT,
+        )
     finally:
         await bot.session.close()
 

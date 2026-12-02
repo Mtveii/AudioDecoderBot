@@ -6,12 +6,13 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      USER_PREFS_PATH: /app/data/user_prefs.json
+      USAGE_DB_PATH: /app/data/usage.db
+      MEDIA_DIR: /app/data/media
     # no ports needed, polling only
     volumes:
-      # персист per-user настроек, админ-аналитики и самих аудио — переживает пересборку, чистишь сам
-      - ./user_prefs.json:/app/user_prefs.json
-      - ./usage.db:/app/usage.db
-      - ./media:/app/media
+      - bot_data:/app/data
     deploy:
       resources:
         limits:
@@ -21,7 +22,7 @@ services:
           cpus: '0.5'
           memory: 512M
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'run.py|bot.py' || exit 1"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).read()"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -31,3 +32,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  bot_data:

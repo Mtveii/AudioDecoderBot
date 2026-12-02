@@ -13,7 +13,9 @@
 - Предобработка `highpass + dynaudnorm + loudnorm` → чистый звук
 - Чанкинг `>24MB` по 10 мин, кэш по `file_id` — повторный `/ru` мгновенно
 - Таймкоды `00:00 —` для длинных `>2.5 мин` (`verbose_json`)
-- Семафор `2` + антиспам `5/мин` — не кладёт CPU
+- Семафор `2` + антиспам `5/мин` на пользователя
+- Медиа удаляется через `30` дней и ограничено `512 MB`; история админки — через `90` дней
+- Платные chat-fallbacks и локальный STT-fallback выключены по умолчанию
 
 ## Быстрый старт
 
@@ -35,6 +37,7 @@ docker logs -f ai-dehif_bot
 ```
 
 `restart: unless-stopped` + `healthcheck 30s` + `limits 2cpu/1.5G` + `volumes` для персиста.
+На Fly.io приложение настроено работать постоянно; compute и volume тарифицируются по условиям аккаунта Fly.
 
 ## Команды
 
@@ -56,22 +59,37 @@ BOT_TOKEN=123456:AAH...
 GROQ_API_KEY=gsk_...
 GROQ_MODEL=whisper-large-v3-turbo
 GROQ_CHAT_MODEL=openai/gpt-oss-20b
-# резерв Groq→Cerebras→Mistral→OpenAI
+# Резервные провайдеры по умолчанию выключены, чтобы избежать неожиданных расходов.
+# Для разрешения запросов к настроенным non-Groq chat API:
+ALLOW_PAID_CHAT_FALLBACKS=false
+# Локальный Whisper при сбое Groq (может не поместиться в 512 MB RAM на Fly):
+ALLOW_LOCAL_STT_FALLBACK=false
 MISTRAL_API_KEY=
 CEREBRAS_API_KEY=
 STT_MODE=auto
 WHISPER_MODEL=small
 AUTO_PROOF=false
 RATE_LIMIT_PER_MIN=5
+MEDIA_RETENTION_DAYS=30
+MAX_MEDIA_STORAGE_MB=512
+EVENT_RETENTION_DAYS=90
+CACHE_RETENTION_DAYS=30
+MAX_TRANSCRIPT_CACHE_ENTRIES=1000
+MAX_FILE_SIZE_MB=20
+MAX_DURATION_SEC=600
+MAX_INPUT_DURATION_SEC=3600
+UPDATE_CONCURRENCY_LIMIT=4
 ```
 
-Резерв LLM: `429/5xx/timeout` → `Cerebras llama3.1-8b` → `Mistral small` → `OpenAI gpt-4o-mini`.
+Резервные chat API включаются только явным `ALLOW_PAID_CHAT_FALLBACKS=true`; переход на следующий провайдер выполняется только при временной ошибке (например, `429`, `5xx`, timeout). Локальный STT fallback отдельно включается `ALLOW_LOCAL_STT_FALLBACK=true`.
+
+Медиа по умолчанию хранится 30 дней, записи админ-истории — 90 дней, кэш транскрипций — максимум 30 дней и 1000 записей. Эти значения можно менять через переменные окружения.
 
 ## Как работает
 
 - `bot.py` — `process_transcription` `file_id` кэш + `verbose` + `AUTO_PROOF` + `tone`
 - `stt.py` — `ffmpeg` `highpass` + `Groq`/`local` + `chunk 600с`
-- `tone.py`/`checker.py`/`summary.py` — `Groq Chat` с фолбэком
+- `tone.py`/`checker.py`/`summary.py` — `Groq Chat`, резервные API требуют opt-in
 - `prefs.py` — `user_prefs.json` per-user
 
 ## Лимиты

@@ -66,10 +66,8 @@ user_prefs.json.tmp
 user_prefs.tmp
 
 # ==============================
-# Admin — ПРИВАТНО, admin
-# Все что как-либо связано с админом — не коммитится
+# Admin runtime data — не коммитить
 # ==============================
-stats.py
 usage.db
 usage.db-*
 *.db-wal
@@ -107,5 +105,4 @@ Desktop.ini
 .контекст
 
 # приватные/локальные
-admin_panel.py
 backup/

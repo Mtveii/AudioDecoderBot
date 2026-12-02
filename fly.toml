@@ -13,6 +13,14 @@ primary_region = 'fra'
   USAGE_DB_PATH = "/app/data/usage.db"
   MEDIA_DIR = "/app/data/media"
   STT_MODE = "groq"
+  MEDIA_RETENTION_DAYS = "30"
+  MAX_MEDIA_STORAGE_MB = "512"
+  EVENT_RETENTION_DAYS = "90"
+  CACHE_RETENTION_DAYS = "30"
+  MAX_TRANSCRIPT_CACHE_ENTRIES = "1000"
+  UPDATE_CONCURRENCY_LIMIT = "4"
+  ALLOW_PAID_CHAT_FALLBACKS = "false"
+  ALLOW_LOCAL_STT_FALLBACK = "false"
 
 [http_service]
   internal_port = 8080
@@ -21,6 +29,13 @@ primary_region = 'fra'
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
 
 [processes]
   app = "python run.py"

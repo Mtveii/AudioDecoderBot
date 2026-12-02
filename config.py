@@ -29,6 +29,10 @@ CEREBRAS_MODEL = os.getenv("CEREBRAS_MODEL", "llama3.1-8b").strip()
 USER_PREFS_PATH = os.getenv("USER_PREFS_PATH", "user_prefs.json").strip()
 MEDIA_DIR = os.getenv("MEDIA_DIR", "media").strip()
 MEDIA_RETENTION_DAYS = int(os.getenv("MEDIA_RETENTION_DAYS", "30"))
+MAX_MEDIA_STORAGE_MB = int(os.getenv("MAX_MEDIA_STORAGE_MB", "512"))
+EVENT_RETENTION_DAYS = int(os.getenv("EVENT_RETENTION_DAYS", "90"))
+CACHE_RETENTION_DAYS = int(os.getenv("CACHE_RETENTION_DAYS", "30"))
+MAX_TRANSCRIPT_CACHE_ENTRIES = int(os.getenv("MAX_TRANSCRIPT_CACHE_ENTRIES", "1000"))
 # admin
 ADMIN_IDS = [x.strip() for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()]
 USAGE_DB_PATH = os.getenv("USAGE_DB_PATH", "usage.db").strip()
@@ -42,11 +46,15 @@ if ("Program Files" in USAGE_DB_PATH or "Git" in USAGE_DB_PATH
         USAGE_DB_PATH = os.path.abspath(USAGE_DB_PATH)
 # автопроверка логичности (как /check но автоматом)
 AUTO_PROOF = os.getenv("AUTO_PROOF", "false").strip().lower() in ("1", "true", "yes", "on")
+ALLOW_PAID_CHAT_FALLBACKS = os.getenv("ALLOW_PAID_CHAT_FALLBACKS", "false").strip().lower() in ("1", "true", "yes", "on")
+ALLOW_LOCAL_STT_FALLBACK = os.getenv("ALLOW_LOCAL_STT_FALLBACK", "false").strip().lower() in ("1", "true", "yes", "on")
 # лимиты
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "20"))
-MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))  # 10 мин на чанк, но принимаем до 60 мин
+MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))  # длительность одного STT-чанка
+MAX_INPUT_DURATION_SEC = int(os.getenv("MAX_INPUT_DURATION_SEC", "3600"))
 # антиспам
 RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "5"))
+UPDATE_CONCURRENCY_LIMIT = int(os.getenv("UPDATE_CONCURRENCY_LIMIT", "4"))
 # Бот-сосед для перекрёстной навигации (кнопка «перейти» в /start /about)
 SIBLING_BOT_USERNAME = os.getenv("SIBLING_BOT_USERNAME", "TextFixerBot").strip().lstrip("@")
 SIBLING_BOT_LABEL = os.getenv("SIBLING_BOT_LABEL", "TextFixerBot — исправление текста").strip()
@@ -84,6 +92,18 @@ def validate_config():
         raise ValueError("STT_MODE=api но OPENAI_API_KEY не задан")
     if STT_MODE == "groq" and not GROQ_API_KEY:
         raise ValueError("STT_MODE=groq но GROQ_API_KEY не задан")
+    if MEDIA_RETENTION_DAYS < 1 or MAX_MEDIA_STORAGE_MB < 1:
+        raise ValueError("Лимиты хранения медиа должны быть больше нуля")
+    if EVENT_RETENTION_DAYS < 1:
+        raise ValueError("EVENT_RETENTION_DAYS должен быть не меньше 1")
+    if CACHE_RETENTION_DAYS < 1:
+        raise ValueError("CACHE_RETENTION_DAYS должен быть не меньше 1")
+    if MAX_TRANSCRIPT_CACHE_ENTRIES < 1:
+        raise ValueError("MAX_TRANSCRIPT_CACHE_ENTRIES должен быть не меньше 1")
+    if MAX_FILE_SIZE_MB < 1 or MAX_DURATION_SEC < 1 or MAX_INPUT_DURATION_SEC < 1:
+        raise ValueError("Лимиты размера и длительности должны быть больше нуля")
+    if RATE_LIMIT_PER_MIN < 1 or UPDATE_CONCURRENCY_LIMIT < 1:
+        raise ValueError("Лимиты запросов должны быть больше нуля")
     return True
 
 def get_effective_mode() -> str:

@@ -1,6 +1,6 @@
 # Docker — автозапуск без SSH
 
-Контейнер уже запущен с `--restart unless-stopped` — переживёт ребут, не требует SSH.
+При запуске через Compose `restart: unless-stopped` поднимает контейнер после перезапуска Docker.
 
 ## Управление
 
@@ -25,10 +25,15 @@ docker run -d --restart unless-stopped --name ai-dehif_bot --env-file .env ai-de
 docker compose up -d --build
 ```
 
+Compose stores preferences, analytics and media in the named `bot_data` volume.
+Existing `user_prefs.json`, `usage.db` and `media/` bind-mounted files are not deleted,
+but are not imported automatically into the new volume; copy any state you need before
+switching an existing installation.
+
 ## Автозапуск после ребута
 
-- `docker.service` уже `enabled` (проверено `systemctl is-enabled docker` → enabled)
-- `restart: unless-stopped` → при ребуте `dockerd` сам поднимет `ai-dehif_bot` без логина по SSH
+- Убедитесь, что Docker включён при старте системы: `systemctl is-enabled docker`
+- `restart: unless-stopped` → при ребуте Docker поднимет `ai-dehif_bot`
 - Проверка: `docker inspect ai-dehif_bot --format '{{.HostConfig.RestartPolicy.Name}}'` → `unless-stopped`
 
 ## Логи и .env

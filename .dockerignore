@@ -1,17 +1,27 @@
 .venv
+.venv/
 __pycache__
+__pycache__/
 *.pyc
 *.pyo
 bot.log
 .env
-.venv
 .git
+.git/
+hello-fly/
 .gitignore
 план.мд
 tmp
 *.wav
 *.ogg
 *.mp4
-# не копировать персист — монтируется volume (прод персист)
+*.tar.gz
+backup/
+backup/**
+# не копировать персист — монтируется volume (прод персист, слежка приватно)
 user_prefs.json
 user_prefs.json.tmp
+usage.db
+usage.db-*
+media/
+media/**

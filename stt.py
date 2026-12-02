@@ -79,65 +79,48 @@ def _is_retryable_chat_error(e: Exception) -> bool:
         status = int(status) if status is not None else None
     except (TypeError, ValueError):
         status = None
-    if status in (429, 500, 502, 503, 504):
+    if status in (408, 425, 429, 500, 502, 503, 504):
         return True
     name = type(e).__name__.lower()
     if any(k in name for k in ("timeout", "connection", "network", "ratelimit")):
         return True
-    # По умолчанию пробуем следующий провайдер — лучше дать шанс, чем упасть.
-    return True
+    return False
 
 
 async def chat_with_fallback(messages, temperature: float, max_tokens: int, model: str | None = None):
-    """Пробует Groq -> Cerebras -> Mistral -> OpenAI по цепочке. Логика: 429/5xx/сеть/таймаут — ретрай на следующем, иначе сразу успех."""
+    """Uses Groq by default; paid/non-Groq providers require explicit opt-in."""
     errs = []
-    # 1. Groq
+    providers = []
     groq = get_groq_client()
     if groq:
-        m = model or config.GROQ_CHAT_MODEL
+        providers.append(("groq", groq, model or config.GROQ_CHAT_MODEL))
+    if config.ALLOW_PAID_CHAT_FALLBACKS:
+        cere = get_cerebras_client()
+        if cere:
+            providers.append(("cerebras", cere, config.CEREBRAS_MODEL))
+        mist = get_mistral_client()
+        if mist:
+            providers.append(("mistral", mist, config.MISTRAL_MODEL))
+        oai = get_openai_client()
+        if oai:
+            providers.append(("openai", oai, "gpt-4o-mini"))
+
+    for provider, client, provider_model in providers:
         try:
-            r = await groq.chat.completions.create(model=m, messages=messages, temperature=temperature, max_tokens=max_tokens)
-            return r, f"groq:{m}"
+            response = await client.chat.completions.create(
+                model=provider_model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            return response, f"{provider}:{provider_model}"
         except Exception as e:
-            errs.append(f"groq:{e}")
+            errs.append(f"{provider}:{e}")
             if not _is_retryable_chat_error(e):
-                # если это не ретрайбл (напр. 400) — не фолбэчим, возвращаем как есть
-                # но для совместимости попробуем следующий если это 429/5xx
-                pass
-            logger.warning(f"groq chat failed {e}, try cerebras")
-    # 2. Cerebras
-    cere = get_cerebras_client()
-    if cere:
-        m = config.CEREBRAS_MODEL
-        try:
-            r = await cere.chat.completions.create(model=m, messages=messages, temperature=temperature, max_tokens=max_tokens)
-            return r, f"cerebras:{m}"
-        except Exception as e:
-            errs.append(f"cerebras:{e}")
-            logger.warning(f"cerebras chat failed {e}, try mistral")
-    # 3. Mistral
-    mist = get_mistral_client()
-    if mist:
-        m = config.MISTRAL_MODEL
-        try:
-            r = await mist.chat.completions.create(model=m, messages=messages, temperature=temperature, max_tokens=max_tokens)
-            return r, f"mistral:{m}"
-        except Exception as e:
-            errs.append(f"mistral:{e}")
-            logger.warning(f"mistral chat failed {e}, try openai")
-    # 4. OpenAI
-    oai = get_openai_client()
-    if oai:
-        m = "gpt-4o-mini"
-        # если у groq модель не подходит для openai — форсим
-        if model and model.startswith("openai/"):
-            m = "gpt-4o-mini"
-        try:
-            r = await oai.chat.completions.create(model=m, messages=messages, temperature=temperature, max_tokens=max_tokens)
-            return r, f"openai:{m}"
-        except Exception as e:
-            errs.append(f"openai:{e}")
-            raise Exception(f"all chats failed: {'; '.join(errs)}") from e
+                raise RuntimeError(f"{provider} chat request failed; fallback was not attempted") from e
+            logger.warning("%s chat failed; trying the next explicitly enabled provider", provider)
+    if errs:
+        raise RuntimeError(f"all enabled chat providers failed: {'; '.join(errs)}")
     raise Exception(f"no chat client / all failed: {'; '.join(errs) if errs else 'no keys'}")
 
 def get_local_model():
@@ -368,7 +351,11 @@ async def transcribe_file(input_path: str, lang_override: Optional[str] = None) 
             try:
                 text = await transcribe_groq(wav_path, lang_override)
             except Exception as e:
-                logger.warning(f"Groq failed {e}, fallback to local")
+                if not config.ALLOW_LOCAL_STT_FALLBACK:
+                    raise RuntimeError(
+                        "Groq transcription failed and local fallback is disabled"
+                    ) from e
+                logger.warning("Groq failed; using explicitly enabled local fallback: %s", e)
                 loop = asyncio.get_running_loop()
                 text = await loop.run_in_executor(None, transcribe_local, wav_path, lang_override)
         elif mode == "api":
