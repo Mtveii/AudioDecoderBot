@@ -10,11 +10,19 @@ import pytest
 os.environ.setdefault("BOT_TOKEN", "1:abc")
 os.environ.setdefault("STT_MODE", "groq")
 
-import admin_panel
 import bot
 import config
-import stats
 import stt
+
+try:
+    import stats
+except ModuleNotFoundError:
+    stats = None
+
+try:
+    import admin_panel
+except ModuleNotFoundError:
+    admin_panel = None
 
 
 class FakeMessage:
@@ -115,6 +123,7 @@ def test_language_action_rejects_audio_over_duration_limit(monkeypatch):
     assert any("Слишком длинное аудио" in edit for edit in callback.message.edits)
 
 
+@pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
 def test_admin_clear_callback_uses_callback_admin_identity(tmp_path, monkeypatch):
     root = tmp_path / "media"
     root.mkdir()
@@ -161,6 +170,53 @@ def test_broadcast_user_query_returns_ids_synchronously(tmp_path, monkeypatch):
     assert bot._get_all_user_ids() == [123, 456]
 
 
+@pytest.mark.skipif(stats is None, reason="private stats module is not checked into Git")
+def test_user_profiles_ranking_bans_and_limit_tiers(tmp_path, monkeypatch):
+    monkeypatch.setattr(stats, "DB_PATH", tmp_path / "usage.db")
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MIN", 5)
+    stats.init_db()
+    for index in range(3):
+        stats._sync_log(
+            123, "heavy_user", "Heavy", 123, "private", "голосовое", "ru", False,
+            "text", file_id=f"heavy-file-{index}",
+        )
+    stats._sync_log(
+        456, "light_user", "Light", 456, "private", "аудио", "en", False,
+        "text", file_id="light-file",
+    )
+
+    assert stats.block_user(456)
+    assert stats.set_user_limit_tier(123, "boosted")
+    assert stats.set_user_limit_tier(456, "unlimited")
+
+    most_used, _ = stats.get_users_page(order="most")
+    least_used, _ = stats.get_users_page(order="least")
+    profile = stats.get_user_profile(123)
+
+    assert [row["username"] for row in most_used] == ["heavy_user", "light_user"]
+    assert [row["username"] for row in least_used] == ["light_user", "heavy_user"]
+    assert profile["total"] == 3
+    assert profile["events_in_retention"] == 3
+    assert profile["tier"] == "boosted"
+    assert profile["media_count"] == 3
+    assert stats.is_blocked(456)
+    assert bot._user_rate_limit(123) == 20
+    assert bot._user_rate_limit(456) is None
+    if admin_panel:
+        profile_kb = admin_panel._user_profile_kb(profile)
+        callback_data = {
+            button.callback_data
+            for row in profile_kb.inline_keyboard
+            for button in row
+            if button.callback_data
+        }
+        assert "adm:ban:123" in callback_data
+        assert "adm:tier:123:standard" in callback_data
+        assert "adm:tier:123:boosted" in callback_data
+        assert "adm:tier:123:unlimited" in callback_data
+
+
+@pytest.mark.skipif(stats is None, reason="private stats module is not checked into Git")
 def test_database_retention_prunes_events_and_bounds_transcript_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(stats, "DB_PATH", tmp_path / "usage.db")
     stats.init_db()
@@ -238,6 +294,7 @@ def test_groq_failure_does_not_load_local_whisper_by_default(monkeypatch, tmp_pa
         asyncio.run(stt.transcribe_file(str(tmp_path / "input.ogg")))
 
 
+@pytest.mark.skipif(stats is None, reason="private stats module is not checked into Git")
 def test_csv_cells_are_safe_for_spreadsheet_formulas():
     assert stats._safe_csv_cell("=SUM(A1:A2)") == "'=SUM(A1:A2)"
     assert stats._safe_csv_cell("ordinary text") == "ordinary text"
@@ -245,3 +302,75 @@ def test_csv_cells_are_safe_for_spreadsheet_formulas():
 
 def test_about_command_is_registered():
     assert any(handler.callback is bot.cmd_about for handler in bot.dp.message.handlers)
+
+
+@pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
+def test_admin_panel_status_command_is_registered_and_reports_host_metrics(tmp_path, monkeypatch):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    (media_dir / "sample.ogg").write_bytes(b"sample-media")
+    database = tmp_path / "usage.db"
+    database.write_bytes(b"sqlite-placeholder")
+    monkeypatch.setattr(config, "MEDIA_DIR", str(media_dir))
+    monkeypatch.setattr(config, "USAGE_DB_PATH", str(database))
+    monkeypatch.setattr(config, "MAX_MEDIA_STORAGE_MB", 512)
+    monkeypatch.setattr(
+        stats,
+        "get_stats",
+        lambda: {"total_users": 3, "total_events": 7, "today": 1, "week": 4},
+    )
+    monkeypatch.setattr(stats, "list_blocked", lambda: [])
+
+    status = admin_panel.get_bot_status()
+
+    assert any(handler.callback is admin_panel.cmd_status for handler in bot.dp.message.handlers)
+    assert any(handler.callback is bot.cmd_admin for handler in bot.dp.message.handlers)
+    assert any(handler.callback is admin_panel.admin_callback for handler in bot.dp.callback_query.handlers)
+    assert "Подробный статус бота / хостинга" in status
+    assert "sample.ogg" not in status
+    assert "Медиа: 1 файлов" in status
+    assert "SQLite:" in status
+    assert "Health endpoint:" in status
+    assert "Последняя очистка:" in status
+    assert len(status) < 4096
+
+
+@pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
+def test_admin_commands_explain_missing_admin_access(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_IDS", [])
+    status_message = FakeMessage()
+    admin_message = FakeMessage()
+
+    asyncio.run(admin_panel.cmd_status(status_message))
+    asyncio.run(bot.cmd_admin(admin_message))
+
+    assert "Проверьте ADMIN_IDS" in status_message.responses[0]
+    assert "Проверьте ADMIN_IDS" in admin_message.responses[0]
+
+
+@pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
+def test_full_media_cleanup_requires_confirmation():
+    keyboard = admin_panel._confirm_clear_media_kb()
+    callback_data = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+
+    assert callback_data == ["adm:clearconfirm", "adm:menu"]
+
+
+@pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
+def test_bot_admin_command_opens_restored_admin_panel(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_IDS", ["123"])
+    message = FakeMessage(from_user=type("User", (), {"id": 123})())
+    opened = []
+
+    async def open_panel(received_message):
+        opened.append(received_message)
+
+    monkeypatch.setattr(admin_panel, "send_admin_panel", open_panel)
+
+    asyncio.run(bot.cmd_admin(message))
+
+    assert opened == [message]

@@ -73,6 +73,9 @@ usage.db-*
 *.db-wal
 *.db-shm
 *.db-journal
+admin_panel.py
+stats.py
+metrics.py
 history.csv
 history_*.csv
 media/

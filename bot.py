@@ -95,6 +95,9 @@ _response_times: deque[float] = deque(maxlen=50)   # секунды обрабо
 _request_errors = 0
 _last_request_at = None
 _active_requests = 0
+_last_media_cleanup_at: Optional[datetime.datetime] = None
+_last_media_cleanup_result: Optional[tuple[int, int]] = None
+_last_media_cleanup_source: Optional[str] = None
 
 
 class LRUDict(OrderedDict):
@@ -251,10 +254,11 @@ def _save_media_copy(input_path: str, user_id: int, message_id: int, media_type:
         logger.exception("media save failed")
         return None
 
-def _is_rate_limited(user_id: int) -> bool:
+def _is_rate_limited(user_id: int, limit: Optional[int] = None) -> bool:
     global _rate_limit_checks
     import time
     now = time.time()
+    request_limit = config.RATE_LIMIT_PER_MIN if limit is None else max(1, limit)
     _rate_limit_checks += 1
     if _rate_limit_checks % 100 == 0:
         for uid, timestamps in list(_user_times.items()):
@@ -266,12 +270,21 @@ def _is_rate_limited(user_id: int) -> bool:
     lst = _user_times.get(user_id, [])
     # чистим окно 60с
     lst = [t for t in lst if now - t < 60]
-    if len(lst) >= config.RATE_LIMIT_PER_MIN:
+    if len(lst) >= request_limit:
         _user_times[user_id] = lst
         return True
     lst.append(now)
     _user_times[user_id] = lst
     return False
+
+
+def _user_rate_limit(user_id: int) -> Optional[int]:
+    tier = stats.get_user_limit_tier(user_id) if stats else "standard"
+    if tier == "unlimited":
+        return None
+    if tier == "boosted":
+        return 20
+    return config.RATE_LIMIT_PER_MIN
 
 # Донаты — значения берутся из config (env DONATE_CARD / DONATE_URL), без хардкода секретов
 CARD_NUMBER = config.DONATE_CARD
@@ -324,7 +337,8 @@ async def _check_rate_limit(message) -> bool:
             return True
         if user_id in DONATE_EXCLUDED_USERS:
             return False
-        if _is_rate_limited(user_id):
+        request_limit = _user_rate_limit(user_id)
+        if request_limit is not None and _is_rate_limited(user_id, request_limit):
             try:
                 await message.answer("⏳ Слишком часто, подожди 1 мин", show_alert=True)
             except Exception:
@@ -340,8 +354,9 @@ async def _check_rate_limit(message) -> bool:
         return True
     if user_id in DONATE_EXCLUDED_USERS:
         return False
-    if _is_rate_limited(user_id):
-        limit = config.RATE_LIMIT_PER_MIN
+    request_limit = _user_rate_limit(user_id)
+    if request_limit is not None and _is_rate_limited(user_id, request_limit):
+        limit = request_limit
         card = CARD_NUMBER or "—"
         url = MONOBANK_URL or "—"
         text = RATE_LIMIT_TEXT.format(limit=limit, card=card, url=url)
@@ -404,6 +419,25 @@ async def _cleanup_media(days: int = config.MEDIA_RETENTION_DAYS) -> tuple[int, 
     return await asyncio.to_thread(_cleanup_media_sync, max(1, int(days)))
 
 
+def _record_media_cleanup(removed: int, failed: int, source: str) -> None:
+    global _last_media_cleanup_at, _last_media_cleanup_result, _last_media_cleanup_source
+    _last_media_cleanup_at = datetime.datetime.now()
+    _last_media_cleanup_result = (removed, failed)
+    _last_media_cleanup_source = source
+
+
+def _last_media_cleanup_status() -> str:
+    if _last_media_cleanup_at is None or _last_media_cleanup_result is None:
+        return "ещё не запускалась после старта процесса"
+    removed, failed = _last_media_cleanup_result
+    ago_seconds = max(0, int((datetime.datetime.now() - _last_media_cleanup_at).total_seconds()))
+    return (
+        f"{_last_media_cleanup_source or 'неизвестно'} · "
+        f"{_last_media_cleanup_at.strftime('%d.%m %H:%M:%S')} "
+        f"({ago_seconds}с назад) · удалено {removed}, ошибок {failed}"
+    )
+
+
 async def cmd_cleanup(message: Message, admin_id: Optional[int] = None):
     user_id = admin_id if admin_id is not None else (message.from_user.id if message.from_user else 0)
     if not config.is_admin(user_id):
@@ -413,6 +447,7 @@ async def cmd_cleanup(message: Message, admin_id: Optional[int] = None):
     if len(parts) > 1 and parts[1].isdigit():
         days = max(1, int(parts[1]))
     removed, failed = await _cleanup_media(days)
+    _record_media_cleanup(removed, failed, f"команда, старше {days} дней")
     await message.answer(f"🧹 Удалено файлов старше {days} дней: {removed}; ошибок: {failed}")
 
 
@@ -420,6 +455,7 @@ async def _cleanup_loop():
     while True:
         try:
             removed, failed = await _cleanup_media(config.MEDIA_RETENTION_DAYS)
+            _record_media_cleanup(removed, failed, "автоочистка")
             if stats:
                 await asyncio.to_thread(
                     stats.prune_expired_data,
@@ -462,6 +498,21 @@ async def cmd_help(message: Message):
         return
     uid = message.from_user.id if message.from_user else None
     await message.answer(get_help_text(uid), parse_mode="Markdown")
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    user_id = message.from_user.id if message.from_user else 0
+    if not config.is_admin(user_id):
+        await message.answer("⛔ Нет доступа. Проверьте ADMIN_IDS в настройках хостинга.")
+        return
+    try:
+        import admin_panel
+    except ImportError:
+        logger.exception("admin panel module is unavailable")
+        await message.answer("❌ Админ-панель не загружена. Проверьте установку приложения и логи.")
+        return
+    await admin_panel.send_admin_panel(message)
 
 def _get_all_user_ids() -> list[int]:
     ids: list[int] = []
@@ -1154,8 +1205,11 @@ async def main():
                 config.CACHE_RETENTION_DAYS,
                 config.MAX_TRANSCRIPT_CACHE_ENTRIES,
             )
-    except Exception as e:
-        logger.exception("stats initialization or retention cleanup failed: %s", e)
+    except Exception:
+        logger.exception(
+            "stats initialization or retention cleanup failed; refusing to run without writable persistent storage"
+        )
+        raise
 
     mode = config.get_effective_mode()
     if mode == "groq":
@@ -1185,6 +1239,7 @@ async def main():
 
     # команды в меню Telegram — нужные выше, языки внизу (/start скрыт — разовый)
     base_cmds = [
+        BotCommand(command="admin", description="📊 Админ-панель"),
         BotCommand(command="help", description="Справка"),
         BotCommand(command="about", description="О проекте, GitHub, донаты"),
         BotCommand(command="summary", description="Краткий пересказ"),
