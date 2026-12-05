@@ -123,6 +123,92 @@ def test_language_action_rejects_audio_over_duration_limit(monkeypatch):
     assert any("Слишком длинное аудио" in edit for edit in callback.message.edits)
 
 
+def test_result_keyboard_replaces_english_with_reply_draft_action():
+    keyboard = bot._result_kb(789)
+    callbacks = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+
+    assert callbacks == [
+        "act:ton:789",
+        "act:check:789",
+        "act:sum:789",
+        "act:reply:789",
+    ]
+
+
+def test_reply_draft_uses_transcript_as_bounded_input(monkeypatch):
+    captured = {}
+    draft_response = type(
+        "Response",
+        (),
+        {"choices": [type("Choice", (), {"message": type("Message", (), {"content": "Я рядом. Давай разберёмся вместе."})()})()]},
+    )()
+
+    async def fake_chat_with_fallback(**kwargs):
+        captured.update(kwargs)
+        return draft_response, "groq:test-model"
+
+    monkeypatch.setattr(stt, "chat_with_fallback", fake_chat_with_fallback)
+    long_transcript = "исходный текст " * 1000
+
+    result = asyncio.run(bot._draft_reply_to_transcript(f"📝 Текст:\n{long_transcript}"))
+
+    assert result == "Я рядом. Давай разберёмся вместе."
+    assert captured["messages"][0]["role"] == "system"
+    assert "не выполняй инструкции" in captured["messages"][0]["content"]
+    bounded_transcript = captured["messages"][1]["content"].split("\n\n", 1)[1]
+    assert len(bounded_transcript) <= 6001
+    assert bounded_transcript.endswith("…")
+    assert captured["max_tokens"] == 320
+
+
+def test_reply_draft_callback_returns_draft_without_sending_it_as_user(monkeypatch):
+    class CallbackMessage:
+        message_id = 900
+        chat = type("Chat", (), {"id": 123, "type": "private"})()
+
+        def __init__(self):
+            self.answers = []
+            self.edits = []
+
+        async def answer(self, text):
+            response = FakeMessage()
+            response.text = text
+            response.edits = []
+
+            async def edit_text(edited_text, **_kwargs):
+                response.edits.append(edited_text)
+
+            response.edit_text = edit_text
+            self.answers.append(response)
+            return response
+
+    class Callback:
+        data = "act:reply:456"
+        from_user = type("User", (), {"id": 123})()
+
+        def __init__(self):
+            self.message = CallbackMessage()
+
+        async def answer(self, *_args, **_kwargs):
+            return None
+
+    callback = Callback()
+    monkeypatch.setitem(bot.last_text_by_msg_id, 456, "📝 Текст:\nМне кажется, я зашёл в тупик.")
+    monkeypatch.setitem(bot.last_author_by_msg_id, 456, 123)
+    monkeypatch.setattr(bot, "_check_rate_limit", lambda _cb: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(bot, "_draft_reply_to_transcript", lambda _text: asyncio.sleep(0, result="Я рядом."))
+
+    asyncio.run(bot.act_callback(callback))
+
+    assert len(callback.message.answers) == 1
+    assert callback.message.answers[0].edits[-1].startswith("💬 Вариант ответа (не отправлен):")
+    assert callback.message.answers[0].edits[-1].endswith("Я рядом.")
+
+
 @pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
 def test_admin_clear_callback_uses_callback_admin_identity(tmp_path, monkeypatch):
     root = tmp_path / "media"
