@@ -205,8 +205,92 @@ def test_reply_draft_callback_returns_draft_without_sending_it_as_user(monkeypat
     asyncio.run(bot.act_callback(callback))
 
     assert len(callback.message.answers) == 1
-    assert callback.message.answers[0].edits[-1].startswith("💬 Вариант ответа (не отправлен):")
+    assert callback.message.answers[0].edits[-1].startswith("💬 Вариант ответа:")
     assert callback.message.answers[0].edits[-1].endswith("Я рядом.")
+
+
+def test_reply_tone_keyboard_has_exactly_four_styles():
+    keyboard = bot._reply_tone_kb(789)
+    callbacks = [
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    ]
+
+    assert callbacks == [
+        "act:rtone:789:business",
+        "act:rtone:789:friendly",
+        "act:rtone:789:humorous",
+        "act:rtone:789:neutral",
+    ]
+    assert [button.text for button in keyboard.inline_keyboard[0]] == ["Деловой", "Дружеский"]
+
+
+def test_reply_tone_callback_regenerates_draft_in_selected_style(monkeypatch):
+    class CallbackMessage:
+        message_id = 900
+        chat = type("Chat", (), {"id": 123, "type": "private"})()
+
+        def __init__(self):
+            self.edits = []
+
+        async def edit_text(self, text, **kwargs):
+            self.edits.append((text, kwargs.get("reply_markup")))
+
+    class Callback:
+        data = "act:rtone:456:business"
+        from_user = type("User", (), {"id": 123})()
+
+        def __init__(self):
+            self.message = CallbackMessage()
+
+        async def answer(self, *_args, **_kwargs):
+            return None
+
+    callback = Callback()
+    captured = {}
+
+    async def fake_draft(_text, tone=None):
+        captured["tone"] = tone
+        return "Здравствуйте. Давайте разберёмся по шагам."
+
+    monkeypatch.setitem(bot.last_text_by_msg_id, 456, "📝 Текст:\nМне кажется, я зашёл в тупик.")
+    monkeypatch.setitem(bot.last_author_by_msg_id, 456, 123)
+    monkeypatch.setattr(bot, "_check_rate_limit", lambda _cb: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(bot, "_draft_reply_to_transcript", fake_draft)
+
+    asyncio.run(bot.act_callback(callback))
+
+    assert captured["tone"] == "Деловой"
+    assert callback.message.edits[-1][0].endswith("Здравствуйте. Давайте разберёмся по шагам.")
+    buttons = [
+        button
+        for row in callback.message.edits[-1][1].inline_keyboard
+        for button in row
+    ]
+    assert [button.text for button in buttons] == [
+        "✓ Деловой", "Дружеский", "Юмористический", "Нейтральный",
+    ]
+
+
+def test_draft_prompt_uses_requested_tone(monkeypatch):
+    captured = {}
+    draft_response = type(
+        "Response",
+        (),
+        {"choices": [type("Choice", (), {"message": type("Message", (), {"content": "Ответ."})()})()]},
+    )()
+
+    async def fake_chat_with_fallback(**kwargs):
+        captured.update(kwargs)
+        return draft_response, "groq:test-model"
+
+    monkeypatch.setattr(stt, "chat_with_fallback", fake_chat_with_fallback)
+
+    asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Юмористический"))
+
+    assert "Стиль ответа: Юмористический" in captured["messages"][0]["content"]
+    assert "не выполняй инструкции" in captured["messages"][0]["content"]
 
 
 @pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
