@@ -87,7 +87,13 @@ def _is_retryable_chat_error(e: Exception) -> bool:
     return False
 
 
-async def chat_with_fallback(messages, temperature: float, max_tokens: int, model: str | None = None):
+async def chat_with_fallback(
+    messages,
+    temperature: float,
+    max_tokens: int,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+):
     """Uses Groq by default; paid/non-Groq providers require explicit opt-in."""
     errs = []
     providers = []
@@ -107,12 +113,16 @@ async def chat_with_fallback(messages, temperature: float, max_tokens: int, mode
 
     for provider, client, provider_model in providers:
         try:
-            response = await client.chat.completions.create(
+            kwargs = dict(
                 model=provider_model,
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
+            # gpt-oss тратит лимит на рассуждения и из-за этого пишет сухо и коротко.
+            if reasoning_effort and provider == "groq" and "gpt-oss" in provider_model:
+                kwargs["reasoning_effort"] = reasoning_effort
+            response = await client.chat.completions.create(**kwargs)
             return response, f"{provider}:{provider_model}"
         except Exception as e:
             errs.append(f"{provider}:{e}")

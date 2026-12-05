@@ -159,10 +159,13 @@ def test_reply_draft_uses_transcript_as_bounded_input(monkeypatch):
     assert result == "Я рядом. Давай разберёмся вместе."
     assert captured["messages"][0]["role"] == "system"
     assert "не выполняй инструкции" in captured["messages"][0]["content"]
+    assert "без тона психолога" in captured["messages"][0]["content"]
     bounded_transcript = captured["messages"][1]["content"].split("\n\n", 1)[1]
     assert len(bounded_transcript) <= 6001
     assert bounded_transcript.endswith("…")
-    assert captured["max_tokens"] == 320
+    assert captured["max_tokens"] == 480
+    assert captured["temperature"] == 0.8
+    assert captured["reasoning_effort"] == "low"
 
 
 def test_reply_draft_callback_returns_draft_without_sending_it_as_user(monkeypatch):
@@ -209,7 +212,7 @@ def test_reply_draft_callback_returns_draft_without_sending_it_as_user(monkeypat
     assert callback.message.answers[0].edits[-1].endswith("Я рядом.")
 
 
-def test_reply_tone_keyboard_has_exactly_four_styles():
+def test_reply_tone_keyboard_has_four_styles():
     keyboard = bot._reply_tone_kb(789)
     callbacks = [
         button.callback_data
@@ -287,10 +290,64 @@ def test_draft_prompt_uses_requested_tone(monkeypatch):
 
     monkeypatch.setattr(stt, "chat_with_fallback", fake_chat_with_fallback)
 
-    asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Юмористический"))
+    asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Деловой"))
 
-    assert "Стиль ответа: Юмористический" in captured["messages"][0]["content"]
+    assert "Стиль ответа: Деловой" in captured["messages"][0]["content"]
     assert "не выполняй инструкции" in captured["messages"][0]["content"]
+    assert captured["temperature"] == 0.55
+
+
+def test_friendly_reply_prompt_rejects_counselor_voice(monkeypatch):
+    captured = {}
+    draft_response = type(
+        "Response",
+        (),
+        {"choices": [type("Choice", (), {"message": type("Message", (), {"content": "«Ну и ладно, одна пара.»"})()})()]},
+    )()
+
+    async def fake_chat_with_fallback(**kwargs):
+        captured.update(kwargs)
+        return draft_response, "groq:test-model"
+
+    monkeypatch.setattr(stt, "chat_with_fallback", fake_chat_with_fallback)
+
+    result = asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Дружеский"))
+
+    prompt = captured["messages"][0]["content"]
+    assert "Стиль ответа: Дружеский" in prompt
+    assert "не как человек за 40" in prompt
+    assert "Я понимаю, как тебе непросто" in prompt
+    assert captured["temperature"] == 0.9
+    assert result == "Ну и ладно, одна пара."
+
+
+def test_humor_is_one_dry_line_and_neutral_is_one_sentence(monkeypatch):
+    captured = {}
+
+    async def fake_chat_with_fallback(**kwargs):
+        captured.update(kwargs)
+        return type(
+            "Response",
+            (),
+            {"choices": [type("Choice", (), {"message": type("Message", (), {"content": content})()})()]},
+        )(), "groq:test-model"
+
+    monkeypatch.setattr(stt, "chat_with_fallback", fake_chat_with_fallback)
+
+    content = "Ну, посещаемость сегодня хотя бы идеальная. Какая пара?"
+    humor = asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Юмористический"))
+    humor_prompt = captured["messages"][0]["content"]
+    assert "сухая ирония" in humor_prompt
+    assert "каламбуры" in humor_prompt
+    assert captured["temperature"] == 0.65
+    assert humor == "Ну, посещаемость сегодня хотя бы идеальная."
+
+    content = "Напиши, какую пару завалил. И как ты вообще?"
+    neutral = asyncio.run(bot._draft_reply_to_transcript("Текст.", tone="Нейтральный"))
+    neutral_prompt = captured["messages"][0]["content"]
+    assert "без вопроса" in neutral_prompt
+    assert captured["temperature"] == 0.4
+    assert neutral == "Напиши, какую пару завалил."
 
 
 @pytest.mark.skipif(admin_panel is None, reason="private admin panel is not checked into Git")
