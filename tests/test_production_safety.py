@@ -35,6 +35,48 @@ class FakeMessage:
         self.responses.append(text)
 
 
+def test_rate_limit_allows_ten_resource_intensive_requests_per_minute(monkeypatch):
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MIN", 10)
+    monkeypatch.setattr(bot, "_user_times", {})
+    user_id = 9876543210
+
+    assert [bot._is_rate_limited(user_id) for _ in range(10)] == [False] * 10
+    assert bot._is_rate_limited(user_id)
+
+
+def test_burst_pacing_spreads_updates_without_dropping_them(monkeypatch):
+    handled_at = []
+    user = type("User", (), {"id": 9876543211})()
+    event = type("MessageEvent", (), {"from_user": user})()
+    monkeypatch.setattr(bot, "_user_next_update_at", {})
+    monkeypatch.setattr(bot, "_user_pacing_checks", 0)
+
+    async def handler(_event, _data):
+        handled_at.append(asyncio.get_running_loop().time())
+
+    async def run_updates():
+        for _ in range(10):
+            await bot._pace_user_updates(handler, event, {})
+
+    asyncio.run(run_updates())
+
+    assert len(handled_at) == 10
+    assert all(later - earlier >= 0.19 for earlier, later in zip(handled_at, handled_at[1:]))
+
+
+def test_start_is_not_rejected_by_request_rate_limit(monkeypatch):
+    async def fail_if_rate_limited(_message):
+        raise AssertionError("/start must remain available during message bursts")
+
+    monkeypatch.setattr(bot, "_check_rate_limit", fail_if_rate_limited)
+    monkeypatch.setattr(bot, "_sibling_kb", lambda: None)
+    message = FakeMessage()
+
+    asyncio.run(bot.cmd_start(message))
+
+    assert message.responses and "Привет" in message.responses[0]
+
+
 def test_cleanup_removes_only_expired_media(tmp_path, monkeypatch):
     root = tmp_path / "media"
     old_file = root / "old" / "audio.ogg"

@@ -35,16 +35,6 @@ docker compose up -d --build
 docker ps | grep ai-dehif_bot
 docker logs -f ai-dehif_bot
 ```
-
-`restart: unless-stopped` + `healthcheck 30s` + `limits 2cpu/1.5G` + `volumes` для персиста.
-На Fly.io приложение настроено работать постоянно; compute и volume тарифицируются по условиям аккаунта Fly.
-
-Админ-панель и сбор статистики (`admin_panel.py`, `stats.py`, `metrics.py`) хранятся
-локально и намеренно исключены из GitHub. Без этих локальных файлов публичная сборка
-бота не сохраняет пользовательскую аналитику и не включает админ-панель. Для локального
-Docker/Fly deploy собирай образ из рабочей папки, где файлы присутствуют; Git-based build
-из GitHub их не получит. Укажи Telegram ID администраторов в `ADMIN_IDS`.
-
 ## Команды
 
 | Команда | Что делает |
@@ -79,7 +69,7 @@ CEREBRAS_API_KEY=
 STT_MODE=auto
 WHISPER_MODEL=small
 AUTO_PROOF=false
-RATE_LIMIT_PER_MIN=5
+RATE_LIMIT_PER_MIN=10
 MEDIA_RETENTION_DAYS=30
 MAX_MEDIA_STORAGE_MB=512
 EVENT_RETENTION_DAYS=90
@@ -90,6 +80,10 @@ MAX_DURATION_SEC=600
 MAX_INPUT_DURATION_SEC=3600
 UPDATE_CONCURRENCY_LIMIT=4
 ```
+
+Для ресурсоёмких действий действует лимит 10 запросов за скользящие 60 секунд
+(обычный уровень). Сообщения и лёгкие команды, включая `/start`, не отклоняются:
+быстрые обновления от одного пользователя мягко распределяются с интервалом 200 мс.
 
 Резервные chat API включаются только явным `ALLOW_PAID_CHAT_FALLBACKS=true`; переход на следующий провайдер выполняется только при временной ошибке (например, `429`, `5xx`, timeout). Локальный STT fallback отдельно включается `ALLOW_LOCAL_STT_FALLBACK=true`.
 

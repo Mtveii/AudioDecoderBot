@@ -9,13 +9,13 @@ import tempfile
 import threading
 from pathlib import Path
 from collections import OrderedDict, deque
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 BOT_START_TIME = datetime.datetime.now()
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BotCommandScopeChat, BotCommandScopeDefault, FSInputFile
+from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BotCommandScopeChat, BotCommandScopeDefault, FSInputFile, TelegramObject
 
 import checker as checker_module
 import config
@@ -80,9 +80,45 @@ def get_help_text(user_id: Optional[int] = None) -> str:
 # Ограничитель параллельных транскрибаций чтобы не забить CPU (i3-1315U 8 потоков)
 transcribe_semaphore = asyncio.Semaphore(2)
 MEDIA_STORAGE_LOCK = threading.Lock()
-# Антиспам: 5 ГС/мин на юзера
+# Антиспам: 10 запросов в минуту для ресурсоёмких действий.
 _user_times: dict[int, list[float]] = {}
 _rate_limit_checks = 0
+_USER_UPDATE_MIN_INTERVAL_SEC = 0.2
+_user_next_update_at: dict[int, float] = {}
+_user_pacing_checks = 0
+
+
+async def _pace_user_updates(
+    handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+    event: TelegramObject,
+    data: dict[str, Any],
+) -> Any:
+    """Spread one user's burst across time without dropping messages."""
+    global _user_pacing_checks
+    user = getattr(event, "from_user", None)
+    if user is None:
+        return await handler(event, data)
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    user_id = user.id
+    scheduled_at = max(now, _user_next_update_at.get(user_id, now))
+    _user_next_update_at[user_id] = scheduled_at + _USER_UPDATE_MIN_INTERVAL_SEC
+    _user_pacing_checks += 1
+
+    if _user_pacing_checks % 100 == 0:
+        for uid, next_at in list(_user_next_update_at.items()):
+            if next_at <= now:
+                _user_next_update_at.pop(uid, None)
+
+    delay = scheduled_at - now
+    if delay > 0:
+        await asyncio.sleep(delay)
+    return await handler(event, data)
+
+
+dp.message.outer_middleware(_pace_user_updates)
+dp.callback_query.outer_middleware(_pace_user_updates)
 
 # Прекомпилированные регэкспы — оптимизация (не компилировать на каждое сообщение)
 LANG_RE = re.compile(r"^/([a-z]{2,3})(?:@\w+)?\s*$")
@@ -484,8 +520,6 @@ def _sibling_kb() -> Optional[InlineKeyboardMarkup]:
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
-    if await _check_rate_limit(message):
-        return
     kb = _sibling_kb()
     if kb:
         await message.answer(START_TEXT, reply_markup=kb)
@@ -494,8 +528,6 @@ async def cmd_start(message: Message):
 
 @dp.message(Command("help"))
 async def cmd_help(message: Message):
-    if await _check_rate_limit(message):
-        return
     uid = message.from_user.id if message.from_user else None
     await message.answer(get_help_text(uid), parse_mode="Markdown")
 
@@ -561,8 +593,6 @@ async def cmd_broadcast(message: Message):
     await message.answer(f"📣 Отправлено: {sent}, ошибок: {failed} (всего {len(ids)}).")
 @dp.message(Command("about"))
 async def cmd_about(message: Message):
-    if await _check_rate_limit(message):
-        return
     about_rows = [InlineKeyboardButton(text="📦 GitHub", url="https://github.com/Mtveii/AudioDecoderBot")]
     if MONOBANK_URL:
         about_rows.append(InlineKeyboardButton(text="☕ Поддержать (Monobank)", url=MONOBANK_URL))

@@ -53,7 +53,7 @@ MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "20"))
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))  # длительность одного STT-чанка
 MAX_INPUT_DURATION_SEC = int(os.getenv("MAX_INPUT_DURATION_SEC", "3600"))
 # антиспам
-RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "5"))
+RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "10"))
 UPDATE_CONCURRENCY_LIMIT = int(os.getenv("UPDATE_CONCURRENCY_LIMIT", "4"))
 # Бот-сосед для перекрёстной навигации (кнопка «перейти» в /start /about)
 SIBLING_BOT_USERNAME = os.getenv("SIBLING_BOT_USERNAME", "TextFixerBot").strip().lstrip("@")
