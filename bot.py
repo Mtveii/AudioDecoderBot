@@ -7,15 +7,22 @@ import shutil
 import time
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from collections import OrderedDict, deque
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 BOT_START_TIME = datetime.datetime.now()
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, BotCommandScopeChat, BotCommandScopeDefault, FSInputFile
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery,
+    BotCommandScopeChat, BotCommandScopeDefault, FSInputFile, TelegramObject,
+    LabeledPrice, PreCheckoutQuery,
+)
 
 import checker as checker_module
 import config
@@ -50,7 +57,7 @@ START_TEXT = (
     "🎭 Интонация: /ton — перерасшифрует с интонацией на 1 сообщение.\n"
     "✅ Проверка: /check — перепроверит логичность, маты оставлю.\n"
     "📌 Пересказ: /summary — кратко 3-5 предл. для длинных.\n\n"
-    "Подробнее: /help  •  /about — GitHub и если хочешь поддержать ☕"
+    "Подробнее: /help  •  /about — GitHub  •  /donate — поддержать любой суммой ⭐"
 )
 
 def get_help_text(user_id: Optional[int] = None) -> str:
@@ -73,16 +80,53 @@ def get_help_text(user_id: Optional[int] = None) -> str:
         "• /auto — сбросить в авто + перерасшифровать\n"
         "• /ton — перерасшифрует с интонацией на 1 сообщение (ответь на ГС или просто /ton для последнего)\n"
         "• /check — перепроверить логичность (маты сохраню, только после) — тот же принцип: ответом на своё ГС/ВС или на сообщение бота, иначе последнее\n"
-        "• /summary — краткий пересказ (от 1 мин)\n\n"
-        "—\nБесплатно, открыто: /about — GitHub, если захочешь поддержать ☕"
+        "• /summary — краткий пересказ (от 1 мин)\n"
+        "• /donate — поддержать бота любой суммой ⭐\n\n"
+        "—\nБесплатно, открыто: /about — GitHub, /donate — если захочешь поддержать ⭐"
     )
 
 # Ограничитель параллельных транскрибаций чтобы не забить CPU (i3-1315U 8 потоков)
 transcribe_semaphore = asyncio.Semaphore(2)
 MEDIA_STORAGE_LOCK = threading.Lock()
-# Антиспам: 5 ГС/мин на юзера
+# Антиспам: 10 запросов в минуту для ресурсоёмких действий.
 _user_times: dict[int, list[float]] = {}
 _rate_limit_checks = 0
+_USER_UPDATE_MIN_INTERVAL_SEC = 0.2
+_user_next_update_at: dict[int, float] = {}
+_user_pacing_checks = 0
+
+
+async def _pace_user_updates(
+    handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+    event: TelegramObject,
+    data: dict[str, Any],
+) -> Any:
+    """Spread one user's burst across time without dropping messages."""
+    global _user_pacing_checks
+    user = getattr(event, "from_user", None)
+    if user is None:
+        return await handler(event, data)
+
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    user_id = user.id
+    scheduled_at = max(now, _user_next_update_at.get(user_id, now))
+    _user_next_update_at[user_id] = scheduled_at + _USER_UPDATE_MIN_INTERVAL_SEC
+    _user_pacing_checks += 1
+
+    if _user_pacing_checks % 100 == 0:
+        for uid, next_at in list(_user_next_update_at.items()):
+            if next_at <= now:
+                _user_next_update_at.pop(uid, None)
+
+    delay = scheduled_at - now
+    if delay > 0:
+        await asyncio.sleep(delay)
+    return await handler(event, data)
+
+
+dp.message.outer_middleware(_pace_user_updates)
+dp.callback_query.outer_middleware(_pace_user_updates)
 
 # Прекомпилированные регэкспы — оптимизация (не компилировать на каждое сообщение)
 LANG_RE = re.compile(r"^/([a-z]{2,3})(?:@\w+)?\s*$")
@@ -290,32 +334,81 @@ def _user_rate_limit(user_id: int) -> Optional[int]:
 CARD_NUMBER = config.DONATE_CARD
 MONOBANK_URL = config.DONATE_URL
 
+# Добровольный донат звёздами: сумму выбирает сам пользователь
+DONATE_MIN_STARS = max(1, config.DONATE_MIN_STARS)
+DONATE_MAX_STARS = max(DONATE_MIN_STARS, config.DONATE_MAX_STARS)
+DONATE_STARS_PRESETS = config.DONATE_STARS_PRESETS
+
+
+class DonateStates(StatesGroup):
+    waiting_amount = State()
+
+
+DONATE_MENU_TEXT = (
+    "⭐ <b>Поддержать бота</b>\n\n"
+    "Бот бесплатный. Если он экономит тебе время — можешь отправить "
+    "<b>любую сумму</b> звёздами Telegram.\n\n"
+    "Выбери сумму ниже или нажми «Своя сумма» — сколько хочешь, столько и отправь. "
+    "Спасибо! 🙏"
+)
+
+
+def _build_donate_menu_kb() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    preset = list(DONATE_STARS_PRESETS)[:6]
+    for i in range(0, len(preset), 3):
+        rows.append([
+            InlineKeyboardButton(text=f"⭐ {stars}", callback_data=f"donate:stars:{stars}")
+            for stars in preset[i:i + 3]
+        ])
+    rows.append([InlineKeyboardButton(text="✍️ Своя сумма", callback_data="donate:custom")])
+    if MONOBANK_URL:
+        rows.append([InlineKeyboardButton(text="☕ Monobank (карта)", url=MONOBANK_URL)])
+    if CARD_NUMBER:
+        rows.append([InlineKeyboardButton(text="💳 Номер карты", callback_data="donate:show_card")])
+    rows.append([InlineKeyboardButton(text="⬅️ Закрыть", callback_data="donate:close")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+DONATE_MENU_KB = _build_donate_menu_kb()
+
+
+async def _send_stars_invoice(chat_id: int, stars: int, user_id: int) -> None:
+    """Выставляет счёт в Stars на произвольную сумму (добровольный донат)."""
+    stars = max(DONATE_MIN_STARS, min(int(stars), DONATE_MAX_STARS))
+    payload = f"donate:{user_id}:{stars}:{uuid.uuid4().hex}"
+    await bot.send_invoice(
+        chat_id=chat_id,
+        title="Поддержка AudioDecoderBot",
+        description=f"Добровольный донат — {stars} ⭐. Спасибо за поддержку!",
+        payload=payload,
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label="Донат", amount=stars)],
+    )
+
 
 def _build_donate_kb() -> InlineKeyboardMarkup:
-    rows = []
+    rows = [[InlineKeyboardButton(text="⭐ Поддержать (любая сумма)", callback_data="donate:menu")]]
     if MONOBANK_URL:
-        rows.append(InlineKeyboardButton(text="☕ Monobank", url=MONOBANK_URL))
-    # callback-кнопка всегда доступна (номер показывается через alert)
-    rows.append(InlineKeyboardButton(text="💳 Показать номер карты", callback_data="donate:show_card"))
-    return InlineKeyboardMarkup(inline_keyboard=[rows])
+        rows.append([InlineKeyboardButton(text="☕ Monobank", url=MONOBANK_URL)])
+    # callback-кнопка только если номер карты реально задан
+    if CARD_NUMBER:
+        rows.append([InlineKeyboardButton(text="💳 Показать номер карты", callback_data="donate:show_card")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-# Клавиатура доната: Monobank URL + кнопка показать номер карты (callback alert)
+# Клавиатура доната: меню со звёздами + Monobank + показ номера карты
 DONATE_KB = _build_donate_kb()
 
-# Текст для rate limit и суточных лимитов
+# Текст для rate limit и суточных вех (кнопки с картой/Stars — в DONATE_KB)
 RATE_LIMIT_TEXT = (
     "⏳ Слишком часто, подожди 1 мин (лимит {limit}/мин)\n\n"
-    "Если бот полезен — поддержи разработку:\n"
-    "💳 Карта: <code>{card}</code>\n"
-    "☕ Monobank: {url}"
+    "Если бот полезен — можно поддержать любой суммой: /donate ⭐"
 )
 
 DAILY_LIMIT_TEXT = (
-    "—\n"
-    "Если бот полезен — поддержи разработку:\n"
-    "💳 Карта: <code>{card}</code>\n"
-    "☕ Monobank: {url}"
+    "—\nЕсли бот полезен — можно поддержать любой суммой: /donate ⭐"
 )
 
 # Суточные вехи и исключения — из config (env SUPPORT_MILESTONES / DONATE_EXCLUDED_IDS)
@@ -469,11 +562,129 @@ async def _cleanup_loop():
         await asyncio.sleep(86400)
 
 
+def _is_private_chat(obj) -> bool:
+    chat = getattr(obj, "chat", None) or getattr(getattr(obj, "message", None), "chat", None)
+    return getattr(chat, "type", "") == "private"
+
+
 # Callback для показа номера карты
 @dp.callback_query(F.data == "donate:show_card")
 async def donate_show_card(cb: CallbackQuery):
     card = CARD_NUMBER or "не указана (см. Monobank)"
-    await cb.answer(f"Номер карты: {card}\nНажми и держи для копирования", show_alert=True)
+    await cb.answer(f"Номер карты: {card}", show_alert=True)
+    if CARD_NUMBER and _is_private_chat(cb):
+        try:
+            await cb.message.answer(
+                f"💳 <code>{CARD_NUMBER}</code>\nНажми на номер, чтобы скопировать.",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+
+@dp.message(Command("donate"))
+async def cmd_donate(message: Message, state: FSMContext):
+    await state.clear()
+    if not _is_private_chat(message):
+        await message.answer("Донат доступен в личке с ботом — напиши мне в личные сообщения 🙂")
+        return
+    await message.answer(DONATE_MENU_TEXT, parse_mode="HTML", reply_markup=DONATE_MENU_KB)
+
+
+@dp.callback_query(F.data == "donate:menu")
+async def donate_menu(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    if not _is_private_chat(cb):
+        await cb.answer("Донат доступен в личке с ботом 🙂", show_alert=True)
+        return
+    try:
+        await cb.message.edit_text(DONATE_MENU_TEXT, parse_mode="HTML", reply_markup=DONATE_MENU_KB)
+    except Exception:
+        await cb.message.answer(DONATE_MENU_TEXT, parse_mode="HTML", reply_markup=DONATE_MENU_KB)
+    await cb.answer()
+
+
+@dp.callback_query(F.data == "donate:close")
+async def donate_close(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    try:
+        await cb.message.delete()
+    except Exception:
+        pass
+    await cb.answer("Спасибо! 🙏")
+
+
+@dp.callback_query(F.data.startswith("donate:stars:"))
+async def donate_stars_preset(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    if not _is_private_chat(cb):
+        await cb.answer("Донат доступен в личке с ботом 🙂", show_alert=True)
+        return
+    try:
+        stars = int(cb.data.rsplit(":", 1)[1])
+    except (TypeError, ValueError, IndexError):
+        await cb.answer("Не понял сумму", show_alert=True)
+        return
+    await cb.answer()
+    await _send_stars_invoice(cb.message.chat.id, stars, cb.from_user.id)
+
+
+@dp.callback_query(F.data == "donate:custom")
+async def donate_custom(cb: CallbackQuery, state: FSMContext):
+    if not _is_private_chat(cb):
+        await cb.answer("Своя сумма — только в личке с ботом 🙂", show_alert=True)
+        return
+    await state.set_state(DonateStates.waiting_amount)
+    await cb.answer()
+    await cb.message.answer(
+        f"Напиши, сколько звёзд отправить (от {DONATE_MIN_STARS} до {DONATE_MAX_STARS}).\n"
+        "Например: 50\n\nОтменить — /cancel"
+    )
+
+
+@dp.message(DonateStates.waiting_amount, Command("cancel"))
+async def donate_cancel(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Ок, отменил. Если захочешь поддержать — /donate ⭐")
+
+
+@dp.message(DonateStates.waiting_amount, F.text)
+async def donate_custom_amount(message: Message, state: FSMContext):
+    raw = (message.text or "").strip().replace(" ", "").replace("⭐", "")
+    if not raw.isdigit():
+        await message.answer("Нужно целое число звёзд, например 50 🙂 (отменить — /cancel)")
+        return
+    stars = int(raw)
+    if stars < DONATE_MIN_STARS or stars > DONATE_MAX_STARS:
+        await message.answer(
+            f"Сумма должна быть от {DONATE_MIN_STARS} до {DONATE_MAX_STARS} ⭐"
+        )
+        return
+    await state.clear()
+    await _send_stars_invoice(message.chat.id, stars, message.from_user.id)
+
+
+@dp.pre_checkout_query()
+async def donate_pre_checkout(query: PreCheckoutQuery):
+    if not (query.invoice_payload or "").startswith("donate:"):
+        await query.answer(ok=False, error_message="Неизвестный платёж")
+        return
+    await query.answer(ok=True)
+
+
+@dp.message(F.successful_payment)
+async def donate_paid(message: Message, state: FSMContext):
+    await state.clear()
+    payment = message.successful_payment
+    uid = message.from_user.id if message.from_user else 0
+    logger.info(
+        "donation received user=%s stars=%s charge=%s",
+        uid,
+        getattr(payment, "total_amount", "?"),
+        getattr(payment, "telegram_payment_charge_id", "?"),
+    )
+    await message.answer("🙏 Спасибо за поддержку! Очень приятно, что бот полезен.")
+
 
 def _sibling_kb() -> Optional[InlineKeyboardMarkup]:
     if not config.SIBLING_BOT_USERNAME:
@@ -484,8 +695,6 @@ def _sibling_kb() -> Optional[InlineKeyboardMarkup]:
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
-    if await _check_rate_limit(message):
-        return
     kb = _sibling_kb()
     if kb:
         await message.answer(START_TEXT, reply_markup=kb)
@@ -494,8 +703,6 @@ async def cmd_start(message: Message):
 
 @dp.message(Command("help"))
 async def cmd_help(message: Message):
-    if await _check_rate_limit(message):
-        return
     uid = message.from_user.id if message.from_user else None
     await message.answer(get_help_text(uid), parse_mode="Markdown")
 
@@ -561,11 +768,10 @@ async def cmd_broadcast(message: Message):
     await message.answer(f"📣 Отправлено: {sent}, ошибок: {failed} (всего {len(ids)}).")
 @dp.message(Command("about"))
 async def cmd_about(message: Message):
-    if await _check_rate_limit(message):
-        return
     about_rows = [InlineKeyboardButton(text="📦 GitHub", url="https://github.com/Mtveii/AudioDecoderBot")]
+    about_rows.append(InlineKeyboardButton(text="⭐ Поддержать", callback_data="donate:menu"))
     if MONOBANK_URL:
-        about_rows.append(InlineKeyboardButton(text="☕ Поддержать (Monobank)", url=MONOBANK_URL))
+        about_rows.append(InlineKeyboardButton(text="☕ Monobank", url=MONOBANK_URL))
     kb_rows = [about_rows]
     sk = _sibling_kb()
     if sk:
@@ -585,7 +791,7 @@ async def cmd_about(message: Message):
         "• Кнопки под каждым результатом — без ввода команд\n\n"
         f"📁 Медиа хранятся до {config.MEDIA_RETENTION_DAYS} дней, история — до "
         f"{config.EVENT_RETENTION_DAYS} дней, кэш транскрипций — до {config.CACHE_RETENTION_DAYS} дней.\n"
-        "Если проект полезен — можно поддержать разработку ☕ (полностью добровольно)",
+        "Если проект полезен — можно поддержать разработку ⭐ (полностью добровольно, любая сумма)",
         parse_mode="HTML",
         reply_markup=kb,
         disable_web_page_preview=True
@@ -1436,6 +1642,7 @@ async def main():
         BotCommand(command="admin", description="📊 Админ-панель"),
         BotCommand(command="help", description="Справка"),
         BotCommand(command="about", description="О проекте, GitHub, донаты"),
+        BotCommand(command="donate", description="⭐ Поддержать бота (любая сумма)"),
         BotCommand(command="summary", description="Краткий пересказ"),
         BotCommand(command="auto", description="Сбросить язык в авто"),
         BotCommand(command="ru", description="Язык: русский"),
@@ -1452,6 +1659,7 @@ async def main():
         BotCommand(command="ton", description="Перерасшифровать с интонацией"),
         BotCommand(command="broadcast", description="📣 Рассылка всем (админ)"),
         BotCommand(command="about", description="О проекте, GitHub, донаты"),
+        BotCommand(command="donate", description="⭐ Поддержать бота (любая сумма)"),
         BotCommand(command="help", description="Справка"),
         BotCommand(command="auto", description="Сбросить язык в авто"),
         BotCommand(command="ru", description="Язык: русский"),

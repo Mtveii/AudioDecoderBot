@@ -7,6 +7,10 @@ app = 'audio-decoder-bot-matveii'
 primary_region = 'fra'
 
 [build]
+  # Явно указываем Dockerfile: пустая секция [build] на части версий flyctl
+  # трактуется как «buildpacks», и деплой падает с
+  # "app does not have a Dockerfile or buildpacks configured".
+  dockerfile = "Dockerfile"
 
 [env]
   USER_PREFS_PATH = "/app/data/user_prefs.json"
@@ -19,6 +23,7 @@ primary_region = 'fra'
   CACHE_RETENTION_DAYS = "30"
   MAX_TRANSCRIPT_CACHE_ENTRIES = "1000"
   UPDATE_CONCURRENCY_LIMIT = "4"
+  RATE_LIMIT_PER_MIN = "10"
   ALLOW_PAID_CHAT_FALLBACKS = "false"
   ALLOW_LOCAL_STT_FALLBACK = "false"
 

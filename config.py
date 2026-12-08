@@ -53,13 +53,20 @@ MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "20"))
 MAX_DURATION_SEC = int(os.getenv("MAX_DURATION_SEC", "600"))  # длительность одного STT-чанка
 MAX_INPUT_DURATION_SEC = int(os.getenv("MAX_INPUT_DURATION_SEC", "3600"))
 # антиспам
-RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "5"))
+RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "10"))
 UPDATE_CONCURRENCY_LIMIT = int(os.getenv("UPDATE_CONCURRENCY_LIMIT", "4"))
 # Бот-сосед для перекрёстной навигации (кнопка «перейти» в /start /about)
 SIBLING_BOT_USERNAME = os.getenv("SIBLING_BOT_USERNAME", "TextFixerBot").strip().lstrip("@")
 SIBLING_BOT_LABEL = os.getenv("SIBLING_BOT_LABEL", "TextFixerBot — исправление текста").strip()
 DONATE_CARD = os.getenv("DONATE_CARD", "").strip()
 DONATE_URL = os.getenv("DONATE_URL", "").strip()
+# Добровольные донаты звёздами Telegram — сумму выбирает пользователь
+DONATE_MIN_STARS = int(os.getenv("DONATE_MIN_STARS", "1"))
+DONATE_MAX_STARS = int(os.getenv("DONATE_MAX_STARS", "100000"))
+DONATE_STARS_PRESETS = [
+    int(x) for x in os.getenv("DONATE_STARS_PRESETS", "25,50,100,250,500").split(",")
+    if x.strip().isdigit()
+] or [25, 50, 100, 250, 500]
 
 
 def _parse_int_set(raw: str, default: set[int]) -> set[int]:
@@ -104,6 +111,8 @@ def validate_config():
         raise ValueError("Лимиты размера и длительности должны быть больше нуля")
     if RATE_LIMIT_PER_MIN < 1 or UPDATE_CONCURRENCY_LIMIT < 1:
         raise ValueError("Лимиты запросов должны быть больше нуля")
+    if DONATE_MIN_STARS < 1 or DONATE_MAX_STARS < DONATE_MIN_STARS:
+        raise ValueError("DONATE_MIN_STARS/DONATE_MAX_STARS заданы неверно")
     return True
 
 def get_effective_mode() -> str:
