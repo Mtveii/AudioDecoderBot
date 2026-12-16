@@ -266,6 +266,8 @@ audio-decoder-bot/
 
 ### Этап 6 — LLM-слой и промпты (2–3 дня)
 
+СТАТУС: [выполнен]
+
 - `src/ai/mod.rs` — порт `chat_with_fallback` (`stt.py:90`):
   - провайдеры: **Groq всегда**; Cerebras/Mistral/OpenAI — **только** при `ALLOW_PAID_CHAT_FALLBACKS=true` (`stt.py:103-112`)
   - если ни одного ключа → ошибка `"no chat client / all failed: no keys"` (`stt.py:134`)
