@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use crate::error::AppError;
 use models::{
-    fmt_msk, now_iso, safe_csv_cell, EventRow, FeedRow, HistoryRow, MediaRow, PruneResult, Stats,
-    TopRow, UserProfile, UserRow, USER_LIMIT_TIERS,
+    fmt_msk, iso, now_iso, safe_csv_cell, EventRow, FeedRow, HistoryRow, MediaRow, PruneResult,
+    Stats, TopRow, UserProfile, UserRow, USER_LIMIT_TIERS,
 };
 
 /// База аналитики. Порт `stats.py`.
@@ -162,38 +162,31 @@ impl Db {
 
     /// Порт `stats.py:140`.
     pub async fn get_stats(&self) -> Stats {
-        let today_utc = Utc::now()
+        let today_utc = iso(Utc::now()
             .date_naive()
             .and_hms_opt(0, 0, 0)
             .unwrap_or_default()
-            .and_utc();
-        let week_utc = (Utc::now() - ChronoDuration::days(7)).to_rfc3339();
+            .and_utc());
+        let week_utc = iso(Utc::now() - ChronoDuration::days(7));
 
-        let count = |sql: &str, bound: Option<String>| {
-            let mut q = sqlx::query_scalar::<_, i64>(sql);
-            if let Some(value) = bound {
-                q = q.bind(value);
-            }
-            let fut = q.fetch_one(&self.pool);
-            Box::pin(fut)
-        };
-
-        let total_users = count("SELECT COUNT(*) FROM users", None).await.unwrap_or(0);
-        let total_events = count("SELECT COUNT(*) FROM events", None)
+        let total_users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&self.pool)
             .await
             .unwrap_or(0);
-        let today = count(
-            "SELECT COUNT(*) FROM events WHERE created_at >= ?",
-            Some(today_utc.to_rfc3339()),
-        )
-        .await
-        .unwrap_or(0);
-        let week = count(
-            "SELECT COUNT(*) FROM events WHERE created_at >= ?",
-            Some(week_utc),
-        )
-        .await
-        .unwrap_or(0);
+        let total_events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+        let today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE created_at >= ?")
+            .bind(today_utc.clone())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+        let week: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE created_at >= ?")
+            .bind(week_utc)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
 
         Stats {
             total_users,
@@ -205,15 +198,14 @@ impl Db {
 
     /// Порт `stats.py:153` — количество событий пользователя за сегодня (UTC).
     pub async fn get_daily_count(&self, user_id: i64) -> i64 {
-        let today_utc = Utc::now()
+        let today_utc = iso(Utc::now()
             .date_naive()
             .and_hms_opt(0, 0, 0)
             .unwrap_or_default()
-            .and_utc()
-            .to_rfc3339();
+            .and_utc());
         sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE user_id = ? AND created_at >= ?")
             .bind(user_id.to_string())
-            .bind(today_utc)
+            .bind(&today_utc)
             .fetch_one(&self.pool)
             .await
             .unwrap_or(0)
@@ -239,7 +231,8 @@ impl Db {
             .await
             .unwrap_or(0);
 
-        let rows = sqlx::query(&sql)
+        // `order_sql` собран из фиксированного набора ASC/DESC — инъекция невозможна.
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(per)
             .bind(page * per)
             .fetch_all(&self.pool)
@@ -283,13 +276,12 @@ impl Db {
         .flatten()?;
 
         let now = Utc::now();
-        let today = now
+        let today = iso(now
             .date_naive()
             .and_hms_opt(0, 0, 0)
             .unwrap_or_default()
-            .and_utc()
-            .to_rfc3339();
-        let week = (now - ChronoDuration::days(7)).to_rfc3339();
+            .and_utc());
+        let week = iso(now - ChronoDuration::days(7));
 
         let counts = sqlx::query(
             "SELECT COUNT(*), \
@@ -535,8 +527,8 @@ impl Db {
         }
 
         let now = Utc::now();
-        let event_cutoff = (now - ChronoDuration::days(event_retention_days)).to_rfc3339();
-        let cache_cutoff = (now - ChronoDuration::days(cache_retention_days)).to_rfc3339();
+        let event_cutoff = iso(now - ChronoDuration::days(event_retention_days));
+        let cache_cutoff = iso(now - ChronoDuration::days(cache_retention_days));
 
         let events = sqlx::query("DELETE FROM events WHERE created_at < ?")
             .bind(&event_cutoff)
@@ -577,7 +569,7 @@ impl Db {
     /// Порт `stats.py:403`.
     pub async fn get_top_week(&self, limit: i64) -> Vec<TopRow> {
         let limit = limit.clamp(1, 50);
-        let week_utc = (Utc::now() - ChronoDuration::days(7)).to_rfc3339();
+        let week_utc = iso(Utc::now() - ChronoDuration::days(7));
 
         let rows = sqlx::query(
             "SELECT u.username, u.first_name, u.user_id, COUNT(e.id) AS cnt \
@@ -605,27 +597,17 @@ impl Db {
         let limit = limit.clamp(1, 1000);
 
         let mut safe_uid: Option<String> = None;
-        let mut effective = user_id.map(str::to_string);
-        match effective.as_deref() {
-            Some(uid) if uid != "all" => {
-                if let Some(uname) = uid.strip_prefix('@') {
-                    let uname = uname.to_lowercase();
-                    if is_valid_username(&uname) {
-                        safe_uid = self.resolve_user_id(uid).await;
-                        if safe_uid.is_none() {
-                            effective = Some("all".to_string());
-                        }
-                    } else {
-                        effective = Some("all".to_string());
-                    }
-                } else if uid.chars().all(|c| c.is_ascii_digit()) && !uid.is_empty() {
-                    safe_uid = Some(uid.to_string());
-                } else {
-                    effective = Some("all".to_string());
+        if let Some(uid) = user_id.filter(|value| !value.is_empty() && *value != "all") {
+            if let Some(uname) = uid.strip_prefix('@') {
+                let uname = uname.to_lowercase();
+                if is_valid_username(&uname) {
+                    let resolved = self.resolve_user_id(uid).await;
+                    safe_uid = resolved.filter(|value| {
+                        !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
+                    });
                 }
-            }
-            _ => {
-                effective = Some("all".to_string());
+            } else if uid.chars().all(|c| c.is_ascii_digit()) {
+                safe_uid = Some(uid.to_string());
             }
         }
 
@@ -703,7 +685,7 @@ impl Db {
 
     /// Порт `stats.py:474` — при ошибке БД считаем, что пользователь не заблокирован.
     pub async fn is_blocked(&self, user_id: i64) -> bool {
-        sqlx::query_scalar("SELECT 1 FROM blocked_users WHERE user_id = ?")
+        sqlx::query_scalar::<_, i64>("SELECT 1 FROM blocked_users WHERE user_id = ?")
             .bind(user_id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -842,8 +824,9 @@ async fn ensure_columns(pool: &SqlitePool) -> Result<(), AppError> {
 
     for (name, sql_type) in additions {
         if !columns.iter().any(|column| column == name) {
+            // Имя колонки и тип берутся из фиксированного массива выше.
             let statement = format!("ALTER TABLE events ADD COLUMN {name} {sql_type}");
-            sqlx::query(&statement).execute(pool).await?;
+            sqlx::query(AssertSqlSafe(statement)).execute(pool).await?;
             tracing::info!(column = name, "added missing events column");
         }
     }
@@ -976,7 +959,7 @@ mod tests {
     #[tokio::test]
     async fn retention_prunes_events_and_bounds_cache() {
         let (_dir, db) = db().await;
-        let old = (Utc::now() - ChronoDuration::days(100)).to_rfc3339();
+        let old = iso(Utc::now() - ChronoDuration::days(100));
         let current = now_iso();
 
         sqlx::query("INSERT INTO events (user_id, created_at) VALUES (?, ?)")
@@ -1002,14 +985,18 @@ mod tests {
         .execute(db.pool())
         .await
         .unwrap();
-        for file_id in ["recent-a", "recent-b"] {
+        // Разные метки времени — иначе порядок при равных created_at не определён.
+        for (file_id, created_at) in [
+            ("recent-a", iso(Utc::now() - ChronoDuration::seconds(10))),
+            ("recent-b", iso(Utc::now() - ChronoDuration::seconds(5))),
+        ] {
             sqlx::query(
                 "INSERT INTO transcript_cache (file_id, lang, text, created_at) VALUES (?, ?, ?, ?)",
             )
             .bind(file_id)
             .bind("auto")
             .bind(file_id)
-            .bind(&current)
+            .bind(created_at)
             .execute(db.pool())
             .await
             .unwrap();
@@ -1147,6 +1134,96 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("'=SUM(A1:A2)"), "csv: {text}");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn legacy_database_gets_missing_columns_added() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("usage.db");
+
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let legacy = SqlitePool::connect_with(options).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE events ( \
+             id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             user_id TEXT, chat_id TEXT, chat_type TEXT, media_type TEXT, \
+             lang_used TEXT, tone_used INTEGER, text_preview TEXT, created_at TEXT)",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE users ( \
+             user_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, lang TEXT, \
+             tone INTEGER, first_seen TEXT, last_seen TEXT, total INTEGER DEFAULT 0)",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO events (user_id, chat_id, chat_type, media_type, lang_used, tone_used, \
+             text_preview, created_at) VALUES ('1', '1', 'private', 'голосовое', 'ru', 0, 'привет', '2026-01-01T00:00:00+00:00')",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        legacy.close().await;
+
+        let db = Db::connect(&path).await.unwrap();
+
+        let columns: Vec<String> = sqlx::query("PRAGMA table_info(events)")
+            .fetch_all(db.pool())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<String, _>(1))
+            .collect();
+        for expected in [
+            "file_id",
+            "local_path",
+            "file_size",
+            "duration",
+            "tg_message_id",
+        ] {
+            assert!(
+                columns.contains(&expected.to_string()),
+                "missing {expected}"
+            );
+        }
+
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(total, 1, "existing data must be preserved");
+    }
+
+    /// Проверка совместимости с реальной базой Python-версии.
+    /// Тест пропускается, если файла `usage.db` нет в корне проекта.
+    #[tokio::test]
+    async fn real_usage_db_is_compatible() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("usage.db");
+        if !source.exists() {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let copy = dir.path().join("usage.db");
+        std::fs::copy(&source, &copy).unwrap();
+
+        let db = Db::connect(&copy).await.unwrap();
+        let stats = db.get_stats().await;
+        assert!(stats.total_users > 0, "expected existing users in usage.db");
+        assert!(
+            stats.total_events > 0,
+            "expected existing events in usage.db"
+        );
+
+        let (users, _) = db.get_users_page(0, 10, "most").await;
+        assert!(!users.is_empty());
+        assert!(db.get_top_week(10).await.len() <= 10);
+        assert!(!db.all_user_ids().await.is_empty());
     }
 
     #[tokio::test]

@@ -9,7 +9,17 @@ pub fn msk_offset() -> FixedOffset {
 /// Текущее время в UTC в формате ISO-8601 — совпадает с
 /// `datetime.now(timezone.utc).isoformat()` из Python.
 pub fn now_iso() -> String {
-    Utc::now().to_rfc3339()
+    iso(Utc::now())
+}
+
+/// Формат ISO-8601, совпадающий с `datetime.isoformat()` из Python:
+/// микросекунды опускаются, если они равны нулю.
+pub fn iso(dt: DateTime<Utc>) -> String {
+    if dt.timestamp_subsec_micros() == 0 {
+        dt.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
+    } else {
+        dt.format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string()
+    }
 }
 
 /// Форматирование времени в МСК: `%d.%m %H:%M`. Порт `stats.py:131`.

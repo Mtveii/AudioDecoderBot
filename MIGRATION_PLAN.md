@@ -161,12 +161,14 @@ audio-decoder-bot/
 
 ### Этап 0 — Фундамент и «нулевой» бот (1–2 дня)
 
-ШАГ 1: [в процессе] Каркас крейта — `Cargo.toml`, `.gitignore` (`/target`), `src/main.rs`, `src/error.rs`
-ШАГ 2: [не начат] `src/config.rs` — полный порт `config.py:1-126` (44 env, `validate_config`, `get_effective_mode`)
-ШАГ 3: [не начат] `src/server.rs` — axum `GET /` и `GET /health` → `"ok"` (порт `bot.py:1565`)
-ШАГ 4: [не начат] `cargo build` + `cargo clippy -- -D warnings` + `cargo fmt --check` — self-verification
+ШАГ 1: [выполнен] Каркас крейта — `Cargo.toml`, `.gitignore` (`/target`), `src/main.rs`, `src/error.rs`
+ШАГ 2: [выполнен] `src/config.rs` — полный порт `config.py:1-126` (44 env, `validate_config`, `get_effective_mode`)
+ШАГ 3: [выполнен] `src/server.rs` — axum `GET /` и `GET /health` → `"ok"` (порт `bot.py:1565`)
+ШАГ 4: [выполнен] `cargo build` + `cargo clippy -- -D warnings` + `cargo fmt --check` — self-verification
 
 ### Этап 1 — Telegram-каркас и все тексты (2–3 дня)
+
+СТАТУС: [не начат]
 
 - `src/bot/mod.rs`: `Dispatcher::builder(bot, schema()).enable_ctrlc_handler()`, polling с `drop_pending_updates()` (порт `bot.py:1689-1693`)
 - `schema()` на `dptree::case!`: `Update::filter_message()` / `filter_callback_query()`
@@ -181,6 +183,8 @@ audio-decoder-bot/
 
 ### Этап 2 — Prefs и кэши (1–2 дня)
 
+СТАТУС: [выполнен]
+
 - `src/prefs.rs` — порт `prefs.py`: `WHISPER_LANGS` (99 кодов, `prefs.py:17-27`), `LANG_NAMES`
   (44 записи, `prefs.py:30-36`), `RESERVED_CODES` (`prefs.py:56`), все геттеры/сеттеры
   (`prefs.py:58-118`), JSON `{ "langs": {...}, "tones": {...} }`, атомарная запись `.tmp` + rename
@@ -192,6 +196,8 @@ audio-decoder-bot/
   — `LruCache::get` обновляет позицию, что ровно воспроизводит `move_to_end` из `LRUDict` (`bot.py:153`)
 
 ### Этап 3 — SQLite и аналитика (3–4 дня)
+
+СТАТУС: [выполнен]
 
 - `db/migrations/0001_init.sql` — дословно схема `stats.py:45-91`:
   `users`, `events` (с `file_id`/`local_path`/`file_size`/`duration`/`tg_message_id`),
