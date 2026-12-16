@@ -225,6 +225,8 @@ audio-decoder-bot/
 
 ### Этап 4 — ffmpeg/ffprobe и аудио-конвейер (2 дня)
 
+СТАТУС: [выполнен]
+
 - `convert_to_wav` (`stt.py:150`) — **точные** аргументы:
   `-hide_banner -loglevel error -threads 0 -i IN -af "highpass=f=200,dynaudnorm=f=150:g=15,loudnorm=I=-16:TP=-1.5:LRA=11" -ar 16000 -ac 1 -c:a pcm_s16le -y OUT`
 - **fallback без фильтров** при ненулевом exit code (`stt.py:173-184`) — обязателен:

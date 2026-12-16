@@ -4,3 +4,4 @@ pub mod db;
 pub mod error;
 pub mod prefs;
 pub mod server;
+pub mod stt;
