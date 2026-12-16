@@ -294,6 +294,8 @@ audio-decoder-bot/
 
 ### Этап 7 — Rate limit, pacing, блокировки (1–2 дня)
 
+СТАТУС: [выполнен]
+
 - `src/rate_limit.rs` — порт `_is_rate_limited` (`bot.py:301`): sliding window 60 с,
   `VecDeque<f64>` на пользователя в `Mutex<HashMap<i64, VecDeque<f64>>>`,
   периодическая чистка каждые 100 проверок (`bot.py:307-313`)
