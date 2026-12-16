@@ -239,6 +239,8 @@ audio-decoder-bot/
 
 ### Этап 5 — STT-провайдеры (3–4 дня)
 
+СТАТУС: [выполнен]
+
 - `src/stt/groq.rs`:
   - `transcribe_groq` (`stt.py:246`) — `POST {GROQ_BASE_URL}/audio/transcriptions`, multipart:
     `file`, `model`, `response_format=json`, опц. `language`

@@ -47,6 +47,8 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("ошибка CSV: {0}")]
     Csv(#[from] csv::Error),
+    #[error("ошибка STT-провайдера (HTTP {status}): {body}")]
+    SttProvider { status: u16, body: String },
     #[error("{0}")]
     Runtime(String),
     #[error("{0}")]
