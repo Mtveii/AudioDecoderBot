@@ -48,6 +48,8 @@ pub enum AppError {
     #[error("ошибка CSV: {0}")]
     Csv(#[from] csv::Error),
     #[error("{0}")]
+    Runtime(String),
+    #[error("{0}")]
     Other(String),
 }
 
