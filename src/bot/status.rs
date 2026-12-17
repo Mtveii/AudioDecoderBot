@@ -335,3 +335,26 @@ fn hostname() -> String {
         .map(|value| value.trim().to_string())
         .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_escape_matches_python_quote_false() {
+        assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
+        assert_eq!(escape_html("\"quoted\""), "\"quoted\"");
+    }
+
+    #[test]
+    fn duration_format_drops_seconds() {
+        assert_eq!(fmt_duration(0), "0д 0ч 0м");
+        assert_eq!(fmt_duration(90061), "1д 1ч 1м");
+    }
+
+    #[test]
+    fn cgroup_memory_handles_missing_files() {
+        // На хост-машине файлы cgroup могут отсутствовать — функция не должна падать.
+        let _ = cgroup_memory();
+    }
+}

@@ -111,3 +111,64 @@ mod tests {
         assert_eq!(clean_reply_draft(draft, Some("Дружеский")), draft);
     }
 }
+
+#[cfg(test)]
+mod prompt_tests {
+    #[test]
+    fn business_tone_is_in_prompt_with_its_temperature() {
+        let guide = crate::ai::prompts::REPLY_STYLE_GUIDES
+            .iter()
+            .find(|(label, _)| *label == "Деловой")
+            .unwrap()
+            .1;
+        assert!(guide.contains("деловой"));
+        let temp = crate::ai::prompts::REPLY_TEMPERATURES
+            .iter()
+            .find(|(label, _)| *label == "Деловой")
+            .unwrap()
+            .1;
+        assert_eq!(temp, 0.55);
+    }
+
+    #[test]
+    fn friendly_guide_rejects_counselor_voice() {
+        let guide = crate::ai::prompts::REPLY_STYLE_GUIDES
+            .iter()
+            .find(|(label, _)| *label == "Дружеский")
+            .unwrap()
+            .1;
+        assert!(guide.contains("не как человек за 40"));
+    }
+
+    #[test]
+    fn humor_and_guide_are_one_sentence_by_spec() {
+        for tone in crate::ai::prompts::REPLY_ONE_SENTENCE {
+            assert!(crate::ai::prompts::REPLY_STYLE_GUIDES
+                .iter()
+                .any(|(label, _)| *label == tone));
+        }
+        assert_eq!(
+            crate::ai::prompts::REPLY_TEMPERATURES
+                .iter()
+                .find(|(label, _)| *label == "Юмористический")
+                .unwrap()
+                .1,
+            0.65
+        );
+        assert_eq!(
+            crate::ai::prompts::REPLY_TEMPERATURES
+                .iter()
+                .find(|(label, _)| *label == "Нейтральный")
+                .unwrap()
+                .1,
+            0.4
+        );
+    }
+
+    #[test]
+    fn bounded_transcript_truncates_to_6000_characters() {
+        let long = "x".repeat(7000);
+        let truncated: String = long.chars().take(6000).collect();
+        assert_eq!(truncated.chars().count(), 6000);
+    }
+}

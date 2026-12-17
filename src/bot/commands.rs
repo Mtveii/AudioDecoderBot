@@ -62,6 +62,12 @@ fn message_text(msg: &Message) -> Option<&str> {
     msg.text().or_else(|| msg.caption())
 }
 
+/// Команды, не проверяющие rate limit. Порт `cmd_start`/`cmd_help`/`cmd_about`
+/// (`bot.py:696,704,769`) — у них нет вызова `_check_rate_limit`.
+pub fn command_needs_rate_limit(name: &str) -> bool {
+    matches!(name, "auto" | "ton" | "check" | "summary" | "sum")
+}
+
 /// Проверка rate limit. Порт `_check_rate_limit` (`bot.py:419`).
 pub async fn rate_limit_exceeded(state: &Arc<BotState>, user_id: i64) -> bool {
     if state.is_blocked(user_id).await {
@@ -623,6 +629,18 @@ mod tests {
         assert_eq!(command_name("/help@my_bot"), Some("help".to_string()));
         assert_eq!(command_name("/summary now"), Some("summary".to_string()));
         assert_eq!(command_name("привет"), None);
+    }
+
+    #[test]
+    fn start_help_about_are_not_rate_limited() {
+        assert!(!command_needs_rate_limit("start"));
+        assert!(!command_needs_rate_limit("help"));
+        assert!(!command_needs_rate_limit("about"));
+        assert!(!command_needs_rate_limit("donate"));
+        assert!(command_needs_rate_limit("auto"));
+        assert!(command_needs_rate_limit("ton"));
+        assert!(command_needs_rate_limit("check"));
+        assert!(command_needs_rate_limit("summary"));
     }
 
     #[test]

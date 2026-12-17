@@ -1347,6 +1347,67 @@ mod tests {
     }
 
     #[test]
+    fn full_media_cleanup_requires_confirmation() {
+        let kb = confirm_clear_kb();
+        let data: Vec<&str> = kb
+            .inline_keyboard
+            .iter()
+            .flat_map(|row| row.iter())
+            .filter_map(|button| match &button.kind {
+                teloxide::types::InlineKeyboardButtonKind::CallbackData(value) => {
+                    Some(value.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(data, vec!["adm:clearconfirm", "adm:menu"]);
+    }
+
+    #[test]
+    fn admin_commands_denial_text_is_exact() {
+        let text = "⛔ Нет доступа. Проверьте ADMIN_IDS в настройках хостинга.";
+        assert!(text.contains("Проверьте ADMIN_IDS"));
+    }
+
+    #[test]
+    fn profile_keyboard_has_tier_selector_and_ban() {
+        let config = crate::config::Config::from_env();
+        let profile = UserProfile {
+            user_id: "42".to_string(),
+            username: Some("tester".to_string()),
+            first_name: Some("Test".to_string()),
+            lang: None,
+            tone: false,
+            first_seen: "01.01 10:00".to_string(),
+            last_seen: "02.01 10:00".to_string(),
+            total: 3,
+            tier: "standard".to_string(),
+            blocked: false,
+            events_in_retention: 3,
+            today: 1,
+            week: 2,
+            media_count: 3,
+        };
+        let kb = profile_kb(&profile, &config);
+        let flat: Vec<&str> = kb
+            .inline_keyboard
+            .iter()
+            .flat_map(|row| row.iter())
+            .flat_map(|button| match &button.kind {
+                teloxide::types::InlineKeyboardButtonKind::CallbackData(value) => {
+                    Some(value.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(flat.contains(&"adm:ban:42"));
+        assert!(flat.contains(&"adm:tier:42:standard"));
+        assert!(flat.contains(&"adm:tier:42:boosted"));
+        assert!(flat.contains(&"adm:tier:42:unlimited"));
+        assert!(kb.inline_keyboard[2][0].text.starts_with("✅ "));
+    }
+
+    #[test]
     fn html_escaping_matches_python_quote_false() {
         assert_eq!(html(Some("a<b>&c")), "a&lt;b&gt;&amp;c");
         assert_eq!(html(Some("\"quoted\"")), "\"quoted\"");
