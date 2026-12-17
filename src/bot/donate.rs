@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
-use teloxide::types::{ChatId, LabeledPrice, Recipient};
+use teloxide::types::{ChatId, LabeledPrice, ParseMode, Recipient};
 
 use crate::bot::keyboards;
 use crate::bot::state::BotState;
@@ -30,7 +30,7 @@ fn cancel() -> UpdateHandler<crate::bot::BotError> {
         .filter(|msg: Message| {
             msg.text()
                 .and_then(|text| text.split_whitespace().next())
-                .is_some_and(|command| command == "/cancel")
+                .is_some_and(|command| command.split('@').next() == Some("/cancel"))
         })
         .endpoint(|bot: Bot, state: Arc<BotState>, msg: Message| async move {
             state.donate_state.lock().await.remove(&msg.chat.id.0);
@@ -106,6 +106,7 @@ pub fn command_router() -> UpdateHandler<crate::bot::BotError> {
             }
             state.donate_state.lock().await.remove(&msg.chat.id.0);
             bot.send_message(msg.chat.id, texts::DONATE_MENU_TEXT)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(donate_menu_kb(&state))
                 .await?;
             Ok(())
@@ -208,6 +209,7 @@ async fn handle_donate_callback(
                     return Ok(());
                 };
                 bot.answer_callback_query(cb.id.clone()).await?;
+                state.donate_state.lock().await.remove(&message.chat.id.0);
                 send_stars_invoice(&bot, &state, message.chat.id.0, stars, user_id).await?;
             } else {
                 bot.answer_callback_query(cb.id.clone()).await?;
@@ -222,7 +224,14 @@ pub fn pre_checkout_router() -> UpdateHandler<crate::bot::BotError> {
     Update::filter_pre_checkout_query().endpoint(
         |bot: Bot, query: teloxide::types::PreCheckoutQuery| async move {
             let ok = query.invoice_payload.starts_with("donate:");
-            bot.answer_pre_checkout_query(query.id.clone(), ok).await?;
+            let request = bot.answer_pre_checkout_query(query.id.clone(), ok);
+            if ok {
+                request.await?;
+            } else {
+                request
+                    .error_message("Неизвестный платёж".to_string())
+                    .await?;
+            }
             Ok(())
         },
     )

@@ -117,7 +117,10 @@ pub async fn chat_with_fallback(
     if !config.groq_api_key.is_empty() {
         providers.push((
             "groq",
-            config.groq_chat_model.clone(),
+            request
+                .model
+                .map(str::to_string)
+                .unwrap_or_else(|| config.groq_chat_model.clone()),
             GROQ_BASE_URL.to_string(),
         ));
     }
@@ -150,6 +153,7 @@ pub async fn chat_with_fallback(
     for (provider, provider_model, base_url) in providers {
         let result = chat_request(
             http,
+            provider,
             &base_url,
             api_key_for(config, provider),
             &provider_model,
@@ -212,6 +216,7 @@ fn api_key_for<'a>(config: &'a Config, provider: &str) -> &'a str {
 /// `reasoning_effort` для `gpt-oss`, а эта библиотека не поддерживает поле.
 async fn chat_request(
     http: &reqwest::Client,
+    provider: &str,
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -225,7 +230,7 @@ async fn chat_request(
     });
     if let Some(effort) = request
         .reasoning_effort
-        .filter(|_| model.contains("gpt-oss"))
+        .filter(|_| provider == "groq" && model.contains("gpt-oss"))
     {
         body["reasoning_effort"] = serde_json::json!(effort);
     }

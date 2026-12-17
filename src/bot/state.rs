@@ -30,6 +30,12 @@ pub struct BotState {
     pub donate_state: Arc<Mutex<HashMap<i64, i64>>>,
     /// Счётчик активных запросов — для админ-панели.
     pub active_requests: Arc<Mutex<i64>>,
+    /// Последние 50 времён ответа (секунды). Порт `_response_times` (`bot.py:1167`).
+    pub response_times: Arc<Mutex<std::collections::VecDeque<f64>>>,
+    /// Количество ошибок за сессию. Порт `_request_errors` (`bot.py:1168`).
+    pub request_errors: Arc<Mutex<i64>>,
+    /// Время последнего запроса. Порт `_last_request_at` (`bot.py:1169`).
+    pub last_request_at: Arc<Mutex<Option<chrono::DateTime<chrono::Utc>>>>,
 }
 
 impl BotState {
@@ -52,6 +58,9 @@ impl BotState {
             http,
             donate_state: Arc::new(Mutex::new(HashMap::new())),
             active_requests: Arc::new(Mutex::new(0)),
+            response_times: Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(50))),
+            request_errors: Arc::new(Mutex::new(0)),
+            last_request_at: Arc::new(Mutex::new(None)),
         })
     }
 

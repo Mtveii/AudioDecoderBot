@@ -3,6 +3,7 @@ use std::sync::Arc;
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
 use teloxide::sugar::request::RequestReplyExt;
+use teloxide::types::ParseMode;
 use teloxide::RequestError;
 
 use crate::bot::keyboards;
@@ -68,18 +69,33 @@ pub fn command_needs_rate_limit(name: &str) -> bool {
     matches!(name, "auto" | "ton" | "check" | "summary" | "sum")
 }
 
-/// Проверка rate limit. Порт `_check_rate_limit` (`bot.py:419`).
-pub async fn rate_limit_exceeded(state: &Arc<BotState>, user_id: i64) -> bool {
+/// Решение проверки доступа. Порт `_check_rate_limit` (`bot.py:419`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessDecision {
+    Allowed,
+    Blocked,
+    RateLimited(i64),
+}
+
+/// Проверка доступа с сохранением причины отказа. Порт `bot.py:419-458`.
+pub async fn check_access(state: &Arc<BotState>, user_id: i64) -> AccessDecision {
     if state.is_blocked(user_id).await {
-        return true;
+        return AccessDecision::Blocked;
     }
     if state.config.donate_excluded_users.contains(&user_id) {
-        return false;
+        return AccessDecision::Allowed;
     }
     match state.user_rate_limit(user_id).await {
-        Some(limit) => state.rate_limiter.is_rate_limited(user_id, Some(limit)),
-        None => false,
+        Some(limit) if state.rate_limiter.is_rate_limited(user_id, Some(limit)) => {
+            AccessDecision::RateLimited(limit)
+        }
+        _ => AccessDecision::Allowed,
     }
+}
+
+/// Обратная совместимость: true, если доступ запрещён.
+pub async fn rate_limit_exceeded(state: &Arc<BotState>, user_id: i64) -> bool {
+    check_access(state, user_id).await != AccessDecision::Allowed
 }
 
 /// Роутер команд. Порт порядка регистрации хендлеров в `bot.py`.
@@ -152,6 +168,7 @@ fn command_about() -> UpdateHandler<RequestError> {
             );
             let kb = keyboards::about_kb(&state.config.donate_url, sibling);
             bot.send_message(msg.chat.id, texts::about_text(&state.config))
+                .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
                 .await?;
             Ok(())
@@ -490,7 +507,6 @@ fn command_summary() -> UpdateHandler<RequestError> {
                     bot.send_message(status_target.chat.id, chunk)
                         .reply_to(status_target.id)
                         .await?;
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(0.3)).await;
                 }
             }
             Ok(())
@@ -580,17 +596,21 @@ async fn send_rate_limit(
         .as_ref()
         .map(|user| user.id.0 as i64)
         .unwrap_or_default();
-    let limit = state
-        .user_rate_limit(user_id)
-        .await
-        .unwrap_or(state.config.rate_limit_per_min);
-    let text = texts::RATE_LIMIT_TEXT.replace("{limit}", &limit.to_string());
-    bot.send_message(msg.chat.id, text)
-        .reply_markup(keyboards::donate_kb(
-            &state.config.donate_url,
-            &state.config.donate_card,
-        ))
-        .await?;
+    match check_access(state, user_id).await {
+        AccessDecision::Blocked => {
+            bot.send_message(msg.chat.id, texts::BLOCKED_TEXT).await?;
+        }
+        AccessDecision::RateLimited(limit) => {
+            let text = texts::RATE_LIMIT_TEXT.replace("{limit}", &limit.to_string());
+            bot.send_message(msg.chat.id, text)
+                .reply_markup(keyboards::donate_kb(
+                    &state.config.donate_url,
+                    &state.config.donate_card,
+                ))
+                .await?;
+        }
+        AccessDecision::Allowed => {}
+    }
     Ok(())
 }
 

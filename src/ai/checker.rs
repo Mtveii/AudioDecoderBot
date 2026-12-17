@@ -21,7 +21,7 @@ pub async fn proofread(
         Some(lang) => format!("\nЯзык текста: {lang}. Исправляй с учётом этого языка."),
         None => String::new(),
     };
-    let truncated = if raw.chars().count() > 3500 {
+    let truncated = if raw.chars().count() as f64 > 3500_f64 * 1.6 {
         let value: String = raw.chars().take(3500).collect();
         format!("{value}...")
     } else {

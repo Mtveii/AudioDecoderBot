@@ -30,6 +30,19 @@ pub type BotError = RequestError;
 /// **Критично:** ветка `fallback_text` обязана быть последней в
 /// `commands::message_router()`, иначе она съест `/admin` и прочие команды.
 pub fn schema() -> UpdateHandler<BotError> {
+    // Порт outer-мидлварей `_pace_user_updates` (`bot.py:123-124`) —
+    // растягиваем пачку апдейтов одного пользователя на 0.2 с каждый.
+    let paced = dptree::entry().inspect_async(
+        |update: teloxide::types::Update, state: Arc<BotState>| async move {
+            if let Some(user) = update.from() {
+                let delay = state.pacer.reserve(user.id.0 as i64);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        },
+    );
+
     let message_handler = donate::waiting_router()
         .branch(donate::command_router())
         .branch(admin::command_router())
@@ -43,7 +56,8 @@ pub fn schema() -> UpdateHandler<BotError> {
         .branch(admin::callback_router());
     let payment_handler = donate::pre_checkout_router();
 
-    message_handler
+    paced
+        .branch(message_handler)
         .branch(callback_handler)
         .branch(payment_handler)
 }
@@ -58,19 +72,22 @@ pub fn media_router() -> UpdateHandler<BotError> {
                 .as_ref()
                 .map(|user| user.id.0 as i64)
                 .unwrap_or_default();
-            if commands::rate_limit_exceeded(&state, user_id).await {
-                let limit = state
-                    .user_rate_limit(user_id)
-                    .await
-                    .unwrap_or(state.config.rate_limit_per_min);
-                let text = texts::RATE_LIMIT_TEXT.replace("{limit}", &limit.to_string());
-                bot.send_message(msg.chat.id, text)
-                    .reply_markup(keyboards::donate_kb(
-                        &state.config.donate_url,
-                        &state.config.donate_card,
-                    ))
-                    .await?;
-                return Ok(());
+            match commands::check_access(&state, user_id).await {
+                commands::AccessDecision::Blocked => {
+                    bot.send_message(msg.chat.id, texts::BLOCKED_TEXT).await?;
+                    return Ok(());
+                }
+                commands::AccessDecision::RateLimited(limit) => {
+                    let text = texts::RATE_LIMIT_TEXT.replace("{limit}", &limit.to_string());
+                    bot.send_message(msg.chat.id, text)
+                        .reply_markup(keyboards::donate_kb(
+                            &state.config.donate_url,
+                            &state.config.donate_card,
+                        ))
+                        .await?;
+                    return Ok(());
+                }
+                commands::AccessDecision::Allowed => {}
             }
 
             // Кэшируем медиа для `/ton` и `/ru` без реплая.
@@ -175,6 +192,7 @@ pub async fn set_my_commands(bot: &Bot, config: &Config) {
 
 /// Запускает polling. Порт `bot.py:1688-1694` — с дропом pending-апдейтов.
 pub async fn run_polling(bot: Bot, state: Arc<BotState>) {
+    let concurrency = state.config.update_concurrency_limit;
     let listener = Polling::builder(bot.clone())
         .timeout(std::time::Duration::from_secs(10))
         .drop_pending_updates()
@@ -186,6 +204,7 @@ pub async fn run_polling(bot: Bot, state: Arc<BotState>) {
 
     Dispatcher::builder(bot, schema())
         .dependencies(dptree::deps![state])
+        .worker_queue_size(concurrency)
         .enable_ctrlc_handler()
         .build()
         .dispatch_with_listener(listener, error_handler)

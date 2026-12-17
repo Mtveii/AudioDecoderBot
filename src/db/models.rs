@@ -29,7 +29,20 @@ pub fn fmt_msk(iso: &str) -> String {
             .with_timezone(&msk_offset())
             .format("%d.%m %H:%M")
             .to_string(),
-        Err(_) => iso.chars().take(16).collect(),
+        Err(_) => {
+            // Python трактует naive datetime как UTC и переводит в МСК.
+            match chrono::NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S")
+                .or_else(|_| chrono::NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S%.f"))
+                .or_else(|_| chrono::NaiveDateTime::parse_from_str(iso, "%Y-%m-%d %H:%M:%S"))
+            {
+                Ok(naive) => naive
+                    .and_utc()
+                    .with_timezone(&msk_offset())
+                    .format("%d.%m %H:%M")
+                    .to_string(),
+                Err(_) => iso.chars().take(16).collect(),
+            }
+        }
     }
 }
 

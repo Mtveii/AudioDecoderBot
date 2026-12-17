@@ -161,7 +161,7 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
     let process = sysinfo::Pid::from_u32(pid);
     let proc_cpu = system.process(process).map(|proc| proc.cpu_usage() as f64);
     let proc_memory = system.process(process).map(|proc| proc.memory());
-    let thread_count = num_cpus::get();
+    let thread_count = process_thread_count().unwrap_or_else(num_cpus::get);
     let proc_state = system
         .process(process)
         .map(|proc| format!("{:?}", proc.status()))
@@ -248,11 +248,47 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
     lines.push(String::new());
 
     lines.push("⚡ <b>Работа бота</b>".to_string());
+    let response_times = state.response_times.lock().await.clone();
+    let (last_rt, avg_rt, min_rt, max_rt, count) = if response_times.is_empty() {
+        (0.0, 0.0, 0.0, 0.0, 0usize)
+    } else {
+        (
+            *response_times.back().expect("non-empty"),
+            response_times.iter().sum::<f64>() / response_times.len() as f64,
+            response_times.iter().copied().fold(f64::INFINITY, f64::min),
+            response_times
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max),
+            response_times.len(),
+        )
+    };
+    let request_errors = *state.request_errors.lock().await;
+    let last_request = *state.last_request_at.lock().await;
+    let last_activity = match last_request {
+        Some(at) => {
+            let ago = chrono::Utc::now()
+                .signed_duration_since(at)
+                .num_seconds()
+                .max(0);
+            if ago < 3600 {
+                format!("{ago}с назад")
+            } else {
+                at.with_timezone(&chrono::Local)
+                    .format("%d.%m %H:%M")
+                    .to_string()
+            }
+        }
+        None => "нет запросов".to_string(),
+    };
+
     lines.push(format!("Активных запросов: {active}"));
-    lines.push("Последний: н/д | среднее: н/д".to_string());
-    lines.push("Мин/макс: н/д / н/д".to_string());
-    lines.push("Ошибок за сессию: 0".to_string());
-    lines.push("Последняя активность: нет запросов".to_string());
+    lines.push(format!(
+        "Последний: {last_rt:.1}с | среднее (посл. {count}): {avg_rt:.1}с"
+    ));
+    lines.push(format!("Мин/макс: {min_rt:.1}с / {max_rt:.1}с"));
+    lines.push(format!("Ошибок за сессию: {request_errors}"));
+    lines.push(format!("Последняя активность: {last_activity}"));
     lines.push(format!(
         "CPU процесса: {} · RSS: {} · Потоков: {}",
         proc_cpu
@@ -334,6 +370,17 @@ fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .map(|value| value.trim().to_string())
         .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_default())
+}
+
+/// Число потоков процесса из `/proc/self/status`. Порт `proc.num_threads()`.
+fn process_thread_count() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("Threads:") {
+            return value.trim().parse().ok();
+        }
+    }
+    None
 }
 
 #[cfg(test)]

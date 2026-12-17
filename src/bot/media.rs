@@ -39,6 +39,11 @@ pub fn save_media_copy(
     media_dir: &Path,
     max_bytes: i64,
 ) -> Result<Option<PathBuf>, AppError> {
+    static MEDIA_STORAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = MEDIA_STORAGE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let source_size = std::fs::metadata(input_path)?.len() as i64;
     if source_size > max_bytes {
         tracing::warn!("media copy skipped: file exceeds media storage quota");

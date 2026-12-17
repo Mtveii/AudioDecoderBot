@@ -106,7 +106,8 @@ pub fn sibling_kb(username: &str, label: &str) -> Option<InlineKeyboardMarkup> {
         return None;
     }
     let text = if label.is_empty() { username } else { label };
-    let url = parse_url(&format!("https://t.me/{username}"))?;
+    let url = reqwest::Url::parse(&format!("https://t.me/{username}"))
+        .unwrap_or_else(|_| reqwest::Url::parse("https://t.me/").expect("static URL"));
     Some(InlineKeyboardMarkup::new([vec![
         InlineKeyboardButton::url(format!("🔗 {text}"), url),
     ]]))

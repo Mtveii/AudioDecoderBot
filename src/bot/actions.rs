@@ -66,9 +66,16 @@ async fn answer_alert(bot: &Bot, cb: &CallbackQuery, text: &str) -> Result<(), R
 /// Основной обработчик `act:*`. Порт `bot.py:1113-1265`.
 async fn handle_act(bot: Bot, state: Arc<BotState>, cb: CallbackQuery) -> BotResult {
     let clicker = cb.from.id.0 as i64;
-    if crate::bot::commands::rate_limit_exceeded(&state, clicker).await {
-        answer_alert(&bot, &cb, crate::bot::texts::RATE_LIMIT_CALLBACK_TEXT).await?;
-        return Ok(());
+    match crate::bot::commands::check_access(&state, clicker).await {
+        crate::bot::commands::AccessDecision::Blocked => {
+            answer_alert(&bot, &cb, crate::bot::texts::BLOCKED_TEXT).await?;
+            return Ok(());
+        }
+        crate::bot::commands::AccessDecision::RateLimited(_) => {
+            answer_alert(&bot, &cb, crate::bot::texts::RATE_LIMIT_CALLBACK_TEXT).await?;
+            return Ok(());
+        }
+        crate::bot::commands::AccessDecision::Allowed => {}
     }
 
     let data = cb.data.clone().unwrap_or_default();
@@ -364,7 +371,7 @@ async fn retranscribe_with_lang(
             let result =
                 crate::stt::transcribe_file(&state.config, &state.http, &tmp_path, Some(lang_code))
                     .await;
-            permit.forget();
+            drop(permit);
             result
         }
         Err(_) => Err(crate::error::AppError::Runtime(

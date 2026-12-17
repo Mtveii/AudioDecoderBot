@@ -51,7 +51,11 @@ async fn main() {
     }
 
     if std::env::args().any(|arg| arg == "--metrics") {
-        audio_decoder_bot::metrics::print_cli(&config, None).await;
+        let db = audio_decoder_bot::db::Db::connect(&config.usage_db_path)
+            .await
+            .ok()
+            .map(std::sync::Arc::new);
+        audio_decoder_bot::metrics::print_cli(&config, db.as_deref()).await;
         return;
     }
 
@@ -68,6 +72,8 @@ async fn main() {
         println!("ffmpeg not found - install ffmpeg");
         std::process::exit(1);
     }
+
+    let _ = audio_decoder_bot::bot::status::START_TIME.set(std::time::Instant::now());
 
     let prefs = Arc::new(prefs::Prefs::new(config.user_prefs_path.clone()));
     if let Err(err) = prefs.load() {
@@ -94,8 +100,8 @@ async fn main() {
             Some(Arc::new(db))
         }
         Err(err) => {
-            tracing::error!(error = %err, "не удалось открыть usage.db — админка отключена");
-            None
+            tracing::error!(error = %err, "refusing to run without writable persistent storage");
+            std::process::exit(1);
         }
     };
 
@@ -152,7 +158,6 @@ async fn cleanup_loop(
     db: Option<std::sync::Arc<audio_decoder_bot::db::Db>>,
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
-    interval.tick().await;
     loop {
         interval.tick().await;
         let media_dir = config.media_dir.clone();

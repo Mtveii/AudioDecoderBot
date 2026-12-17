@@ -249,7 +249,7 @@ pub fn lang_display(code: Option<&str>) -> String {
         None => "авто (автоопределение)".to_string(),
         Some(code) => match LANG_NAMES.iter().find(|(lang, _)| *lang == code) {
             Some((_, name)) => format!("{name} ({code})"),
-            None => code.to_string(),
+            None => format!("{code} ({code})"),
         },
     }
 }
@@ -359,6 +359,6 @@ mod tests {
     fn lang_display_formats_names() {
         assert_eq!(lang_display(None), "авто (автоопределение)");
         assert_eq!(lang_display(Some("ru")), "русский (ru)");
-        assert_eq!(lang_display(Some("zz")), "zz");
+        assert_eq!(lang_display(Some("zz")), "zz (zz)");
     }
 }

@@ -203,6 +203,17 @@ pub async fn process_transcription(
         let mut counter = state.active_requests.lock().await;
         *counter = (*counter - 1).max(0);
     }
+    {
+        let mut times = state.response_times.lock().await;
+        if times.len() == 50 {
+            times.pop_front();
+        }
+        times.push_back(started.elapsed().as_secs_f64());
+        *state.last_request_at.lock().await = Some(chrono::Utc::now());
+        if result.is_err() {
+            *state.request_errors.lock().await += 1;
+        }
+    }
     tracing::info!(
         media = description,
         elapsed_ms = started.elapsed().as_millis() as i64,
@@ -295,7 +306,7 @@ async fn run_pipeline(
                 } else {
                     stt::transcribe_file(&state.config, &state.http, input_path, eff_lang).await
                 };
-                permit.forget();
+                drop(permit);
                 match result {
                     Ok(value) => {
                         if !value.is_empty() {

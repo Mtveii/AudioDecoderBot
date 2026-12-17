@@ -4,7 +4,7 @@ use std::sync::Arc;
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
 use teloxide::types::{
-    ChatId, FileId, InlineKeyboardButton, InlineKeyboardMarkup, MaybeInaccessibleMessage,
+    ChatId, FileId, InlineKeyboardButton, InlineKeyboardMarkup, MaybeInaccessibleMessage, ParseMode,
 };
 
 use crate::bot::state::BotState;
@@ -234,15 +234,23 @@ async fn send_page(
     edit: bool,
     parse_html: bool,
 ) -> Result<(), BotError> {
-    let _ = parse_html;
-    if edit {
-        bot.edit_message_text(target.chat.id, target.id, text)
-            .reply_markup(markup)
-            .await?;
+    let mode = if parse_html {
+        Some(ParseMode::Html)
     } else {
-        bot.send_message(target.chat.id, text)
-            .reply_markup(markup)
-            .await?;
+        None
+    };
+    if edit {
+        let mut request = bot.edit_message_text(target.chat.id, target.id, text);
+        if let Some(mode) = mode {
+            request = request.parse_mode(mode);
+        }
+        request.reply_markup(markup).await?;
+    } else {
+        let mut request = bot.send_message(target.chat.id, text);
+        if let Some(mode) = mode {
+            request = request.parse_mode(mode);
+        }
+        request.reply_markup(markup).await?;
     }
     Ok(())
 }
@@ -692,6 +700,7 @@ async fn dispatch_callback(
                 stats.week
             );
             bot.edit_message_text(message.chat.id, message.id, text)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(admin_kb())
                 .await?;
         }
@@ -700,6 +709,7 @@ async fn dispatch_callback(
                 .await
                 .map_err(crate::error::AppError::Io)?;
             bot.edit_message_text(message.chat.id, message.id, text)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(back_kb())
                 .await?;
         }
@@ -733,6 +743,7 @@ async fn dispatch_callback(
                 result.removed, result.failed
             );
             bot.edit_message_text(message.chat.id, message.id, text)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(back_kb())
                 .await?;
         }
@@ -781,6 +792,7 @@ async fn dispatch_callback(
                 stats.week
             );
             bot.edit_message_text(message.chat.id, message.id, text)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(back_kb())
                 .await?;
         }
@@ -811,6 +823,7 @@ async fn dispatch_callback(
                 ));
             }
             bot.edit_message_text(message.chat.id, message.id, lines.join("\n"))
+                .parse_mode(ParseMode::Html)
                 .reply_markup(back_kb())
                 .await?;
         }
