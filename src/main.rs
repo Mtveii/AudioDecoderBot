@@ -36,6 +36,11 @@ async fn main() {
         std::process::exit(1);
     }
 
+    if std::env::args().any(|arg| arg == "--metrics") {
+        audio_decoder_bot::metrics::print_cli(&config, None).await;
+        return;
+    }
+
     tracing::info!(
         mode = config.effective_mode(),
         groq_model = %config.groq_model,
@@ -86,8 +91,17 @@ async fn main() {
     }
 
     let port = config.port;
+    let metrics_state = audio_decoder_bot::metrics::MetricsState {
+        config: config.clone(),
+        db: db.clone(),
+    };
+    let cleanup_config = config.clone();
+    let cleanup_db = db.clone();
     tokio::spawn(async move {
-        if let Err(err) = audio_decoder_bot::server::serve(port).await {
+        cleanup_loop(cleanup_config, cleanup_db).await;
+    });
+    tokio::spawn(async move {
+        if let Err(err) = audio_decoder_bot::server::serve_with_metrics(port, metrics_state).await {
             tracing::warn!(error = %err, "health server failed");
         }
     });
@@ -116,4 +130,50 @@ async fn main() {
     };
 
     bot::run_polling(bot, state).await;
+}
+
+/// Порт `_cleanup_loop` (`bot.py:547`) — раз в 24 часа.
+async fn cleanup_loop(
+    config: std::sync::Arc<Config>,
+    db: Option<std::sync::Arc<audio_decoder_bot::db::Db>>,
+) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        let media_dir = config.media_dir.clone();
+        let days = config.media_retention_days;
+        let result = tokio::task::spawn_blocking(move || {
+            audio_decoder_bot::bot::cleanup::cleanup_by_retention(&media_dir, days)
+        })
+        .await
+        .unwrap_or(audio_decoder_bot::bot::media::CleanupResult {
+            removed: 0,
+            failed: 1,
+        });
+        audio_decoder_bot::bot::cleanup::record(
+            result.removed,
+            result.failed,
+            "автоочистка".to_string(),
+        )
+        .await;
+
+        if let Some(db) = &db {
+            if let Err(err) = db
+                .prune_expired_data(
+                    config.event_retention_days,
+                    config.cache_retention_days,
+                    config.max_transcript_cache_entries,
+                )
+                .await
+            {
+                tracing::warn!(error = %err, "scheduled retention cleanup failed");
+            }
+        }
+        tracing::info!(
+            media_removed = result.removed,
+            media_failed = result.failed,
+            "scheduled cleanup complete"
+        );
+    }
 }

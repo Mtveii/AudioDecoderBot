@@ -413,6 +413,8 @@ audio-decoder-bot/
 
 ### Этап 12 — Retention, cleanup, метрики (1–2 дня)
 
+СТАТУС: [выполнен]
+
 - `_cleanup_media_locked` (`bot.py:478`) — удалить файлы старше `MEDIA_RETENTION_DAYS` по mtime,
   затем удалить пустые директории (сортировка по глубине, как в `bot.py:501`)
 - `prune_expired_data` — вызов из `db`

@@ -12,17 +12,28 @@ pub fn router() -> Router {
         .route("/health", get(health))
 }
 
+/// Health-сервер с дополнительным маршрутом `/metrics` (JSON).
+pub fn router_with_metrics(metrics: crate::metrics::MetricsState) -> Router {
+    Router::new()
+        .route("/", get(health))
+        .route("/health", get(health))
+        .merge(crate::metrics::router(metrics))
+}
+
 async fn health() -> &'static str {
     "ok"
 }
 
 /// Поднимает health-сервер на `0.0.0.0:port`.
 /// Ошибка не должна ронять бота — в Python исключение ловилось и логировалось.
-pub async fn serve(port: u16) -> anyhow::Result<()> {
+pub async fn serve_with_metrics(
+    port: u16,
+    metrics: crate::metrics::MetricsState,
+) -> anyhow::Result<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "health server started");
-    axum::serve(listener, router())
+    axum::serve(listener, router_with_metrics(metrics))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

@@ -197,6 +197,14 @@ impl Db {
     }
 
     /// Порт `stats.py:153` — количество событий пользователя за сегодня (UTC).
+    /// Количество записей в transcript_cache. Порт `metrics.py:26`.
+    pub async fn cache_count(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM transcript_cache")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0)
+    }
+
     pub async fn get_daily_count(&self, user_id: i64) -> i64 {
         let today_utc = iso(Utc::now()
             .date_naive()
