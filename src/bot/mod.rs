@@ -1,10 +1,13 @@
 pub mod actions;
+pub mod admin;
+pub mod cleanup;
 pub mod commands;
 pub mod donate;
 pub mod keyboards;
 pub mod media;
 pub mod pipeline;
 pub mod state;
+pub mod status;
 pub mod texts;
 pub mod transcribe;
 
@@ -29,12 +32,15 @@ pub type BotError = RequestError;
 pub fn schema() -> UpdateHandler<BotError> {
     let message_handler = donate::waiting_router()
         .branch(donate::command_router())
+        .branch(admin::command_router())
         .branch(commands::message_router())
         .branch(media_router())
         .branch(donate::paid_router())
         .branch(commands::fallback_text());
 
-    let callback_handler = actions::callback_router().branch(donate::callback_router());
+    let callback_handler = actions::callback_router()
+        .branch(donate::callback_router())
+        .branch(admin::callback_router());
     let payment_handler = donate::pre_checkout_router();
 
     message_handler
