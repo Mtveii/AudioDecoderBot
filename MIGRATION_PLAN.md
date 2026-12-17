@@ -490,6 +490,8 @@ jobs:
 
 ### Этап 15 — Docker, Fly, деплой (1–2 дня)
 
+СТАТУС: [выполнен]
+
 - `Dockerfile` — **multi-stage**:
   ```dockerfile
   FROM rust:1-slim AS builder

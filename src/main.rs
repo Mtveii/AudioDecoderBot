@@ -27,6 +27,20 @@ async fn main() {
 
     let config = Arc::new(Config::from_env());
 
+    if std::env::args().any(|arg| arg == "--health-check") {
+        match std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], config.port)),
+            std::time::Duration::from_secs(3),
+        ) {
+            Ok(_) => println!("ok"),
+            Err(error) => {
+                eprintln!("health check failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Err(err) = config.validate() {
         tracing::error!("{}", err);
         println!(

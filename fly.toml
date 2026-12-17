@@ -43,13 +43,13 @@ primary_region = 'fra'
     grace_period = "30s"
 
 [processes]
-  app = "python run.py"
+  app = "/usr/local/bin/audio-decoder-bot"
 
 [[mounts]]
   source = "audio_decoder_data"
   destination = "/app/data"
 
 [[vm]]
-  memory = '512mb'
+  memory = '1gb'
   cpu_kind = 'shared'
   cpus = 1
