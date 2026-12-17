@@ -469,6 +469,8 @@ audio-decoder-bot/
 
 ### Этап 14 — CI/CD (1–2 дня)
 
+СТАТУС: [выполнен]
+
 Заменить `.github/workflows/ci.yml`:
 
 ```yaml
