@@ -1,4 +1,10 @@
-use audio_decoder_bot::config::Config;
+use std::sync::Arc;
+
+use audio_decoder_bot::bot::state::BotState;
+use audio_decoder_bot::config::{Config, STT_MODE_LOCAL};
+use audio_decoder_bot::{bot, db, prefs};
+use teloxide::prelude::Requester;
+use teloxide::Bot;
 use tracing_subscriber::EnvFilter;
 
 fn init_tracing() {
@@ -19,7 +25,7 @@ async fn main() {
         tracing::debug!(error = %err, ".env не найден — используются переменные окружения процесса");
     }
 
-    let config = Config::from_env();
+    let config = Arc::new(Config::from_env());
 
     if let Err(err) = config.validate() {
         tracing::error!("{}", err);
@@ -38,8 +44,76 @@ async fn main() {
         "конфигурация загружена"
     );
 
-    let port = config.port;
-    if let Err(err) = audio_decoder_bot::server::serve(port).await {
-        tracing::warn!(error = %err, "health server failed");
+    if audio_decoder_bot::stt::ffmpeg::ffmpeg_path().is_none() {
+        tracing::error!("ffmpeg не найден! Установи: sudo apt install ffmpeg");
+        println!("ffmpeg not found - install ffmpeg");
+        std::process::exit(1);
     }
+
+    let prefs = Arc::new(prefs::Prefs::new(config.user_prefs_path.clone()));
+    if let Err(err) = prefs.load() {
+        tracing::warn!(error = %err, "prefs load failed");
+    }
+    tracing::info!(
+        langs = prefs.langs_count(),
+        tones = prefs.tones_count(),
+        "Prefs loaded"
+    );
+
+    let db = match db::Db::connect(&config.usage_db_path).await {
+        Ok(db) => {
+            if let Err(err) = db
+                .prune_expired_data(
+                    config.event_retention_days,
+                    config.cache_retention_days,
+                    config.max_transcript_cache_entries,
+                )
+                .await
+            {
+                tracing::warn!(error = %err, "retention cleanup failed");
+            }
+            Some(Arc::new(db))
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "не удалось открыть usage.db — админка отключена");
+            None
+        }
+    };
+
+    #[cfg(feature = "local-stt")]
+    if config.effective_mode() == STT_MODE_LOCAL {
+        audio_decoder_bot::stt::local::preload_model().await;
+    }
+
+    let port = config.port;
+    tokio::spawn(async move {
+        if let Err(err) = audio_decoder_bot::server::serve(port).await {
+            tracing::warn!(error = %err, "health server failed");
+        }
+    });
+
+    let bot = Bot::new(config.bot_token.clone());
+
+    match bot.get_me().await {
+        Ok(me) => tracing::info!(
+            username = ?me.user.username,
+            id = me.user.id.0,
+            "bot started"
+        ),
+        Err(err) => {
+            tracing::warn!(error = %err, "get_me failed — continuing anyway");
+        }
+    }
+
+    bot::set_my_commands(&bot, &config).await;
+
+    let state = match BotState::new(config, prefs, db) {
+        Ok(state) => Arc::new(state),
+        Err(err) => {
+            tracing::error!(error = %err, "failed to initialise bot state");
+            return;
+        }
+    };
+
+    bot::run_polling(bot, state).await;
 }

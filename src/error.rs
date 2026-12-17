@@ -56,3 +56,13 @@ pub enum AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// Обратная конвертация для хендлеров teloxide: ошибка приложения
+/// превращается в сетевую ошибку Telegram-клиента.
+impl From<AppError> for teloxide::RequestError {
+    fn from(error: AppError) -> Self {
+        teloxide::RequestError::Io(std::sync::Arc::new(std::io::Error::other(
+            error.to_string(),
+        )))
+    }
+}

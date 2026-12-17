@@ -168,7 +168,7 @@ audio-decoder-bot/
 
 ### Этап 1 — Telegram-каркас и все тексты (2–3 дня)
 
-СТАТУС: [не начат]
+СТАТУС: [выполнен]
 
 - `src/bot/mod.rs`: `Dispatcher::builder(bot, schema()).enable_ctrlc_handler()`, polling с `drop_pending_updates()` (порт `bot.py:1689-1693`)
 - `schema()` на `dptree::case!`: `Update::filter_message()` / `filter_callback_query()`
@@ -331,6 +331,8 @@ audio-decoder-bot/
   блокировка `MEDIA_STORAGE_LOCK` (`bot.py:90`) → `tokio::sync::Mutex`
 
 ### Этап 9 — Команды и `act:*`-кнопки (3 дня)
+
+СТАТУС: [выполнен]
 
 - `src/bot/commands.rs`: `cmd_auto` (802), `cmd_ton` (816), `cmd_summary`/`/sum` (1267), `cmd_check` (852)
 - **динамический хендлер языка** (`bot.py:827`): регексп `^/([a-z]{2,3})(?:@\w+)?\s*$` на lowercase-тексте;
