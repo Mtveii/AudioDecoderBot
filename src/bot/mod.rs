@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod commands;
+pub mod donate;
 pub mod keyboards;
 pub mod media;
 pub mod pipeline;
@@ -26,13 +27,19 @@ pub type BotError = RequestError;
 /// **Критично:** ветка `fallback_text` обязана быть последней в
 /// `commands::message_router()`, иначе она съест `/admin` и прочие команды.
 pub fn schema() -> UpdateHandler<BotError> {
-    let message_handler = commands::message_router()
+    let message_handler = donate::waiting_router()
+        .branch(donate::command_router())
+        .branch(commands::message_router())
         .branch(media_router())
+        .branch(donate::paid_router())
         .branch(commands::fallback_text());
 
-    let callback_handler = actions::callback_router();
+    let callback_handler = actions::callback_router().branch(donate::callback_router());
+    let payment_handler = donate::pre_checkout_router();
 
-    message_handler.branch(callback_handler)
+    message_handler
+        .branch(callback_handler)
+        .branch(payment_handler)
 }
 
 /// Роутер медиа. Порт `handle_media` (`bot.py:1308`) и `handle_document` (`bot.py:1319`).

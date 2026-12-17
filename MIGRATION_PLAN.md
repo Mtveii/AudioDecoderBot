@@ -354,6 +354,8 @@ audio-decoder-bot/
 
 ### Этап 10 — Донаты Stars (2 дня)
 
+СТАТУС: [выполнен]
+
 - FSM `DonateStates::WaitingAmount` — `dialogue::InMemStorage<State>` или `HashMap<i64, State>` в `Mutex`
 - Меню `_build_donate_menu_kb` (`bot.py:356`): пресеты звёзд по 3 в ряд (первые 6 из `DONATE_STARS_PRESETS`),
   «✍️ Своя сумма», «☕ Monobank (карта)» (URL-кнопка, если `DONATE_URL` задан),

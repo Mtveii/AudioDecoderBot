@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use std::collections::HashMap;
+
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::ai::ChatMessage;
@@ -24,8 +26,8 @@ pub struct BotState {
     pub transcribe_semaphore: Arc<Semaphore>,
     /// HTTP-клиент для STT/LLM-провайдеров.
     pub http: reqwest::Client,
-    /// Ключ сессии ожидания ввода суммы доната.
-    pub donate_state: Arc<Mutex<Option<i64>>>,
+    /// Ожидание ввода суммы доната: chat_id → user_id.
+    pub donate_state: Arc<Mutex<HashMap<i64, i64>>>,
     /// Счётчик активных запросов — для админ-панели.
     pub active_requests: Arc<Mutex<i64>>,
 }
@@ -48,7 +50,7 @@ impl BotState {
             pacer: Arc::new(Pacer::new()),
             transcribe_semaphore: Arc::new(Semaphore::new(2)),
             http,
-            donate_state: Arc::new(Mutex::new(None)),
+            donate_state: Arc::new(Mutex::new(HashMap::new())),
             active_requests: Arc::new(Mutex::new(0)),
         })
     }
