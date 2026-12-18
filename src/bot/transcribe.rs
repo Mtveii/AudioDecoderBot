@@ -182,6 +182,7 @@ pub async fn process_transcription(
         let mut counter = state.active_requests.lock().await;
         *counter += 1;
     }
+    *state.last_request_at.lock().await = Some(chrono::Utc::now());
 
     let result = run_pipeline(
         bot,
@@ -209,7 +210,6 @@ pub async fn process_transcription(
             times.pop_front();
         }
         times.push_back(started.elapsed().as_secs_f64());
-        *state.last_request_at.lock().await = Some(chrono::Utc::now());
         if result.is_err() {
             *state.request_errors.lock().await += 1;
         }
@@ -249,6 +249,7 @@ async fn run_pipeline(
                 format!("❌ Не удалось скачать файл: {error}"),
             )
             .await;
+        state.mark_request_failed().await;
         return Ok(());
     }
 
@@ -261,6 +262,7 @@ async fn run_pipeline(
         let _ = bot
             .edit_message_text(status_msg.chat.id, status_msg.id, error.message)
             .await;
+        state.mark_request_failed().await;
         return Ok(());
     }
 
@@ -269,6 +271,7 @@ async fn run_pipeline(
         let _ = bot
             .edit_message_text(status_msg.chat.id, status_msg.id, error.message)
             .await;
+        state.mark_request_failed().await;
         return Ok(());
     }
 
@@ -322,6 +325,7 @@ async fn run_pipeline(
                         let _ = bot
                             .edit_message_text(status_msg.chat.id, status_msg.id, message)
                             .await;
+                        state.mark_request_failed().await;
                         return Ok(());
                     }
                 }
@@ -334,6 +338,7 @@ async fn run_pipeline(
                         "❌ Не удалось распознать: семафор отменён",
                     )
                     .await;
+                state.mark_request_failed().await;
                 return Ok(());
             }
         }
@@ -347,6 +352,7 @@ async fn run_pipeline(
                 "🤷 Не удалось распознать речь — возможно, тишина или неразборчиво",
             )
             .await;
+        state.mark_request_failed().await;
         return Ok(());
     };
 
@@ -358,6 +364,7 @@ async fn run_pipeline(
                 "🤷 Не удалось распознать речь — возможно, тишина или неразборчиво",
             )
             .await;
+        state.mark_request_failed().await;
         return Ok(());
     }
 
@@ -366,10 +373,13 @@ async fn run_pipeline(
         let _ = bot
             .edit_message_text(status_msg.chat.id, status_msg.id, "🔍 Автопроверка...")
             .await;
-        let fixed =
-            crate::ai::checker::proofread(&state.config, &state.http, &text, eff_lang, None).await;
-        if !fixed.trim().is_empty() && fixed.trim() != text.trim() {
-            text = fixed;
+        match crate::ai::checker::proofread(&state.config, &state.http, &text, eff_lang, None).await
+        {
+            Ok(fixed) if !fixed.trim().is_empty() && fixed.trim() != text.trim() => {
+                text = fixed;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(error = %error, "auto proof failed"),
         }
     }
 
@@ -474,7 +484,7 @@ fn stt_error_text(error: &AppError) -> String {
     if raw.contains("quota") || raw.contains("insufficient") {
         return "❌ Закончился баланс OpenAI API".to_string();
     }
-    format!("❌ Не удалось распознать: {error}")
+    format!("❌ Ошибка распознавания: {error}")
 }
 
 /// Verbose-транскрибация Groq с таймкодами.

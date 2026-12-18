@@ -120,10 +120,20 @@ pub fn cleanup_by_retention(media_dir: &Path, retention_days: i64) -> CleanupRes
 /// Проверка, что путь находится внутри media-каталога. Порт `/delmedia`.
 pub fn safe_relative_path(media_dir: &Path, relative: &str) -> Option<PathBuf> {
     let root = std::fs::canonicalize(media_dir).ok()?;
-    let target = root.join(relative);
-    let canonical = std::fs::canonicalize(&target).ok()?;
-    if canonical.starts_with(&root) {
-        Some(canonical)
+    let mut normalized = PathBuf::new();
+    for component in Path::new(relative).components() {
+        match component {
+            std::path::Component::Normal(part) => normalized.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => return None,
+        }
+    }
+    let target = root.join(normalized);
+    if target.starts_with(&root) {
+        Some(target)
     } else {
         None
     }

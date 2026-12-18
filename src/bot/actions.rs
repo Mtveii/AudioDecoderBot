@@ -81,7 +81,7 @@ async fn handle_act(bot: Bot, state: Arc<BotState>, cb: CallbackQuery) -> BotRes
     let data = cb.data.clone().unwrap_or_default();
     let Some((action, msg_id, arg)) = parse_act_data(&data) else {
         answer(&bot, &cb).await?;
-        answer_alert(&bot, &cb, "Неверные данные").await?;
+        answer_alert(&bot, &cb, "Неверный ID").await?;
         return Ok(());
     };
 
@@ -145,7 +145,8 @@ async fn handle_act(bot: Bot, state: Arc<BotState>, cb: CallbackQuery) -> BotRes
                 lang.as_deref(),
                 None,
             )
-            .await;
+            .await
+            .map_err(|error| crate::error::AppError::Runtime(error.to_string()))?;
             if fixed.trim().is_empty() || fixed.trim() == clean.trim() {
                 bot.edit_message_text(
                     message.chat.id,
@@ -170,14 +171,15 @@ async fn handle_act(bot: Bot, state: Arc<BotState>, cb: CallbackQuery) -> BotRes
             );
         }
         "sum" => {
-            if clean.trim().chars().count() < 300 {
+            if clean.chars().count() < 300 {
                 answer_alert(&bot, &cb, "Слишком коротко (нужно от 1 мин)").await?;
                 return Ok(());
             }
             bot.edit_message_text(message.chat.id, message.id, "📌 Сжимаю...")
                 .await?;
-            let out =
-                crate::ai::summary::summarize(&state.config, &state.http, &clean, None, None).await;
+            let out = crate::ai::summary::summarize(&state.config, &state.http, &clean, None, None)
+                .await
+                .map_err(|error| crate::error::AppError::Runtime(error.to_string()))?;
             if out.trim().is_empty() {
                 bot.edit_message_text(message.chat.id, message.id, "❌ Не удалось сжать")
                     .reply_markup(keyboards::result_kb(msg_id))
@@ -299,13 +301,14 @@ async fn handle_act(bot: Bot, state: Arc<BotState>, cb: CallbackQuery) -> BotRes
                 }
                 Err(error) => {
                     tracing::error!(error = %error, "act lang failed");
-                    bot.edit_message_text(
-                        message.chat.id,
-                        message.id,
-                        format!("❌ Ошибка {lang_code}: {error}"),
-                    )
-                    .reply_markup(keyboards::result_kb(msg_id))
-                    .await?;
+                    let text = if error.to_string().starts_with('❌') {
+                        error.to_string()
+                    } else {
+                        format!("❌ Ошибка {lang_code}: {error}")
+                    };
+                    bot.edit_message_text(message.chat.id, message.id, text)
+                        .reply_markup(keyboards::result_kb(msg_id))
+                        .await?;
                 }
             }
         }

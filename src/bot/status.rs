@@ -43,7 +43,9 @@ fn cgroup_memory() -> String {
         let Ok(limit_raw) = std::fs::read_to_string(limit_path) else {
             continue;
         };
-        let current = current_raw.trim().parse::<f64>().unwrap_or(0.0);
+        let Ok(current) = current_raw.trim().parse::<f64>() else {
+            continue;
+        };
         let limit = limit_raw.trim().parse::<f64>().unwrap_or(0.0);
         if limit <= 0.0 {
             continue;
@@ -86,7 +88,14 @@ fn media_stats(root: &Path, max_bytes: i64) -> (i64, i64, Option<String>) {
                         .unwrap_or(0);
                 }
             }
-            Err(message) => error = Some(message),
+            Err(message) => {
+                let kind = if message.to_lowercase().contains("permission") {
+                    "PermissionError"
+                } else {
+                    "OSError"
+                };
+                error = Some(kind.to_string());
+            }
         }
     }
     let _ = max_bytes;
@@ -110,12 +119,17 @@ fn walkdir(root: &Path) -> Vec<Result<std::path::PathBuf, String>> {
 
 fn disk_text(path: &Path) -> String {
     let disks = Disks::new_with_refreshed_list();
-    let mut result = "н/д".to_string();
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let mut result = "н/д (FileNotFoundError)".to_string();
     for disk in &disks {
-        if disk.mount_point() == path || path.starts_with(disk.mount_point()) {
+        if resolved.starts_with(disk.mount_point()) {
             let total = disk.total_space() as f64 / 1024.0 / 1024.0 / 1024.0;
             let free = disk.available_space() as f64 / 1024.0 / 1024.0 / 1024.0;
-            let used = total - free;
+            let used = disk.total_space() as f64 / 1024.0 / 1024.0 / 1024.0 - free;
             let percent = if total > 0.0 {
                 used / total * 100.0
             } else {
@@ -164,7 +178,7 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
     let thread_count = process_thread_count().unwrap_or_else(num_cpus::get);
     let proc_state = system
         .process(process)
-        .map(|proc| format!("{:?}", proc.status()))
+        .map(|proc| process_state(proc.status()).to_string())
         .unwrap_or_else(|| "н/д".to_string());
 
     let mode = state.config.effective_mode().to_string();
@@ -225,7 +239,12 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
     lines.push(format!(
         "Rust {} · ОС: {}",
         html(Some(env!("CARGO_PKG_VERSION"))),
-        html(Some(std::env::consts::OS))
+        html(Some(match std::env::consts::OS {
+            "linux" => "Linux",
+            "macos" => "Darwin",
+            "windows" => "Windows",
+            other => other,
+        }))
     ));
     lines.push(format!("Время работы: {uptime}"));
     lines.push(format!(
@@ -369,7 +388,26 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
 fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .map(|value| value.trim().to_string())
-        .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_default())
+        .unwrap_or_else(|_| std::env::var("HOSTNAME").unwrap_or_else(|_| "н/д".to_string()))
+        .trim()
+        .to_string()
+}
+/// Порт `psutil.Process.status()` — имена состояний процесса.
+fn process_state(status: sysinfo::ProcessStatus) -> &'static str {
+    match status {
+        sysinfo::ProcessStatus::Idle => "idle",
+        sysinfo::ProcessStatus::Run => "running",
+        sysinfo::ProcessStatus::Sleep => "sleeping",
+        sysinfo::ProcessStatus::Stop => "stopped",
+        sysinfo::ProcessStatus::Zombie => "zombie",
+        sysinfo::ProcessStatus::Tracing => "tracing-stop",
+        sysinfo::ProcessStatus::Dead => "dead",
+        sysinfo::ProcessStatus::Wakekill => "wake-kill",
+        sysinfo::ProcessStatus::Waking => "waking",
+        sysinfo::ProcessStatus::Parked => "parked",
+        sysinfo::ProcessStatus::UninterruptibleDiskSleep => "disk-sleep",
+        _ => "н/д",
+    }
 }
 
 /// Число потоков процесса из `/proc/self/status`. Порт `proc.num_threads()`.

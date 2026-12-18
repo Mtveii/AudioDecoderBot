@@ -15,7 +15,7 @@ pub fn result_kb(msg_id: i64) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback("✅ Check", format!("act:check:{msg_id}")),
         ],
         vec![
-            InlineKeyboardButton::callback("📌 Summary", format!("act:sum:{msg_id}")),
+            InlineKeyboardButton::callback("📝 Summary", format!("act:sum:{msg_id}")),
             InlineKeyboardButton::callback("💬 Подготовить ответ", format!("act:reply:{msg_id}")),
         ],
     ])

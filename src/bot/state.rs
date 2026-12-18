@@ -39,13 +39,18 @@ pub struct BotState {
 }
 
 impl BotState {
+    pub async fn mark_request_failed(&self) {
+        *self.request_errors.lock().await += 1;
+    }
+
     pub fn new(
         config: Arc<Config>,
         prefs: Arc<Prefs>,
         db: Option<Arc<Db>>,
     ) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
+            .timeout(std::time::Duration::from_secs(600))
+            .connect_timeout(std::time::Duration::from_secs(5))
             .build()?;
         Ok(BotState {
             config,

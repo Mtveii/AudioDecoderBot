@@ -22,9 +22,16 @@ fn model_slot() -> &'static ModelSlot {
 /// `condition_on_previous_text`, `compression_ratio_threshold`,
 /// `log_prob_threshold`, `no_speech_threshold`) в whisper.cpp имеет другие
 /// эквиваленты — качество распознавания будет отличаться от Python-версии.
-pub async fn transcribe_local(wav_path: &Path, lang: Option<&str>) -> Result<String, AppError> {
+pub async fn transcribe_local(
+    config: &crate::config::Config,
+    wav_path: &Path,
+    lang: Option<&str>,
+) -> Result<String, AppError> {
     let wav_path = wav_path.to_path_buf();
     let lang = lang.map(str::to_string);
+    let beam_size = config.whisper_beam_size.max(1) as i32;
+    let vad_silence_ms = config.whisper_vad_min_silence_ms;
+    let initial_prompt = config.whisper_initial_prompt.clone().unwrap_or_default();
     let model_path = resolve_model_path();
 
     spawn_blocking(move || {
@@ -32,7 +39,7 @@ pub async fn transcribe_local(wav_path: &Path, lang: Option<&str>) -> Result<Str
         let samples = read_wav_mono_f32(&wav_path)?;
 
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
+            beam_size,
             patience: -1.0,
         });
         params.set_n_threads(whisper_threads());
@@ -46,6 +53,13 @@ pub async fn transcribe_local(wav_path: &Path, lang: Option<&str>) -> Result<Str
         params.set_single_segment(false);
         params.set_temperature(0.0);
         params.set_temperature_inc(0.2);
+        if !initial_prompt.is_empty() {
+            params.set_initial_prompt(&initial_prompt);
+        }
+        let mut vad_params = whisper_rs::WhisperVadParams::new();
+        vad_params.set_min_silence_duration(vad_silence_ms as i32);
+        vad_params.set_speech_pad(400);
+        params.set_vad_params(vad_params);
 
         let mut state = context.create_state().map_err(|err| {
             AppError::Runtime(format!("не удалось создать состояние whisper: {err}"))

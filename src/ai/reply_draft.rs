@@ -39,7 +39,7 @@ pub async fn draft_reply(
     let transcript = strip_header(text);
     let transcript = if transcript.chars().count() > 6000 {
         let value: String = transcript.chars().take(6000).collect();
-        format!("{value}…")
+        format!("{}…", value.trim_end())
     } else {
         transcript
     };

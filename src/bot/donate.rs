@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
+use teloxide::sugar::request::RequestReplyExt;
 use teloxide::types::{ChatId, LabeledPrice, ParseMode, Recipient};
 
 use crate::bot::keyboards;
@@ -38,6 +39,7 @@ fn cancel() -> UpdateHandler<crate::bot::BotError> {
                 msg.chat.id,
                 "Ок, отменил. Если захочешь поддержать — /donate ⭐",
             )
+            .reply_to(msg.id)
             .await?;
             Ok(())
         })
@@ -65,6 +67,7 @@ fn confirm_amount() -> UpdateHandler<crate::bot::BotError> {
                         msg.chat.id,
                         "Нужно целое число звёзд, например 50 🙂 (отменить — /cancel)",
                     )
+                    .reply_to(msg.id)
                     .await?;
                     return Ok(());
                 }
@@ -77,6 +80,7 @@ fn confirm_amount() -> UpdateHandler<crate::bot::BotError> {
                     msg.chat.id,
                     format!("Сумма должна быть от {min} до {max} ⭐"),
                 )
+                .reply_to(msg.id)
                 .await?;
                 return Ok(());
             }
@@ -101,6 +105,7 @@ pub fn command_router() -> UpdateHandler<crate::bot::BotError> {
                     msg.chat.id,
                     "Донат доступен в личке с ботом — напиши мне в личные сообщения 🙂",
                 )
+                .reply_to(msg.id)
                 .await?;
                 return Ok(());
             }
@@ -108,6 +113,7 @@ pub fn command_router() -> UpdateHandler<crate::bot::BotError> {
             bot.send_message(msg.chat.id, texts::DONATE_MENU_TEXT)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(donate_menu_kb(&state))
+                .reply_to(msg.id)
                 .await?;
             Ok(())
         })
@@ -156,6 +162,8 @@ async fn handle_donate_callback(
                         state.config.donate_card
                     ),
                 )
+                .parse_mode(ParseMode::Html)
+                .reply_to(message.id)
                 .await?;
             }
         }
@@ -165,10 +173,20 @@ async fn handle_donate_callback(
                 alert(&bot, &cb, "Донат доступен в личке с ботом 🙂").await?;
                 return Ok(());
             }
-            let _ = bot
+            if bot
                 .edit_message_text(message.chat.id, message.id, texts::DONATE_MENU_TEXT)
+                .parse_mode(ParseMode::Html)
                 .reply_markup(donate_menu_kb(&state))
-                .await;
+                .await
+                .is_err()
+            {
+                let _ = bot
+                    .send_message(message.chat.id, texts::DONATE_MENU_TEXT)
+                    .parse_mode(ParseMode::Html)
+                    .reply_markup(donate_menu_kb(&state))
+                    .reply_to(message.id)
+                    .await;
+            }
             bot.answer_callback_query(cb.id.clone()).await?;
         }
         "donate:close" => {
@@ -196,7 +214,8 @@ async fn handle_donate_callback(
                     state.config.donate_min_stars, state.config.donate_max_stars
                 ),
             )
-            .await?;
+                        .reply_to(message.id)
+.await?;
         }
         _ => {
             if let Some(raw) = data.strip_prefix("donate:stars:") {
@@ -254,6 +273,7 @@ pub fn paid_router() -> UpdateHandler<crate::bot::BotError> {
                 msg.chat.id,
                 "🙏 Спасибо за поддержку! Очень приятно, что бот полезен.",
             )
+            .reply_to(msg.id)
             .await?;
             Ok(())
         })

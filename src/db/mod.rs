@@ -8,9 +8,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use crate::error::AppError;
+pub use models::UserProfile;
 use models::{
     fmt_msk, iso, now_iso, safe_csv_cell, EventRow, FeedRow, HistoryRow, MediaRow, PruneResult,
-    Stats, TopRow, UserProfile, UserRow, USER_LIMIT_TIERS,
+    Stats, TopRow, UserRow, USER_LIMIT_TIERS,
 };
 
 /// База аналитики. Порт `stats.py`.
@@ -645,7 +646,7 @@ impl Db {
 
         let filename = format!(
             "history_{fname_uid}_{}.csv",
-            Utc::now().format("%Y%m%d_%H%M")
+            chrono::Local::now().format("%Y%m%d_%H%M")
         );
         let path = std::env::temp_dir().join(filename);
 

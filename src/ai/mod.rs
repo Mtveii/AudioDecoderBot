@@ -64,6 +64,9 @@ pub struct ChatResult {
 /// `connection`, `network`, `ratelimit` в названии — retryable.
 pub fn is_retryable_chat_error(err: &AppError) -> bool {
     if let AppError::Http(http) = err {
+        if http.is_timeout() || http.is_connect() {
+            return true;
+        }
         if let Some(status) = http.status() {
             if matches!(status.as_u16(), 408 | 425 | 429 | 500 | 502 | 503 | 504) {
                 return true;
@@ -86,7 +89,7 @@ pub fn is_retryable_chat_error(err: &AppError) -> bool {
         _ => String::new(),
     };
     let name = name.to_lowercase();
-    ["timeout", "connection", "network", "ratelimit"]
+    ["timeout", "timedout", "connection", "network", "ratelimit"]
         .iter()
         .any(|marker| name.contains(marker))
 }
@@ -119,6 +122,7 @@ pub async fn chat_with_fallback(
             "groq",
             request
                 .model
+                .filter(|value| !value.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| config.groq_chat_model.clone()),
             GROQ_BASE_URL.to_string(),
@@ -236,33 +240,93 @@ async fn chat_request(
     }
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let response = http
-        .post(url)
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?;
+    for attempt in 0..=2_u32 {
+        let response = match http
+            .post(&url)
+            .bearer_auth(api_key)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => {
+                let app_err = AppError::Http(err);
+                if attempt < 2 && is_retryable_chat_error(&app_err) {
+                    retry_sleep(attempt).await;
+                    continue;
+                }
+                return Err(app_err);
+            }
+        };
 
-    let status = response.status();
-    let raw = response.text().await?;
-    if !status.is_success() {
-        return Err(AppError::SttProvider {
-            status: status.as_u16(),
-            body: raw,
-        });
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = retry_after_secs(&response);
+            let raw = response.text().await?;
+            let app_err = AppError::SttProvider {
+                status: status.as_u16(),
+                body: raw,
+            };
+            if attempt < 2
+                && is_retryable_chat_error(&app_err)
+                && retry_after.map_or(true, |secs| secs <= 120.0)
+            {
+                if let Some(secs) = retry_after {
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(secs)).await;
+                } else {
+                    retry_sleep(attempt).await;
+                }
+                continue;
+            }
+            return Err(app_err);
+        }
+
+        let raw = response.text().await?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        let text = value
+            .get("choices")
+            .and_then(|choices| choices.get(0))
+            .and_then(|choice| choice.get("message"))
+            .and_then(|message| message.get("content"))
+            .and_then(|content| content.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        return Ok(text);
     }
+    unreachable!()
+}
 
-    let value: serde_json::Value = serde_json::from_str(&raw)?;
-    let text = value
-        .get("choices")
-        .and_then(|choices| choices.get(0))
-        .and_then(|choice| choice.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(|content| content.as_str())
-        .unwrap_or_default()
+/// Задержка ретрая OpenAI SDK: `base * (1 - 0.25 * random())`.
+async fn retry_sleep(attempt: u32) {
+    let base = if attempt == 0 { 0.5 } else { 1.0 };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let jitter = (nanos % 1000) as f64 / 1000.0;
+    tokio::time::sleep(std::time::Duration::from_secs_f64(
+        base * (1.0 - 0.25 * jitter),
+    ))
+    .await;
+}
+
+fn retry_after_secs(response: &reqwest::Response) -> Option<f64> {
+    if let Some(value) = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+    {
+        return value.trim().parse::<f64>().ok();
+    }
+    response
+        .headers()
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())?
         .trim()
-        .to_string();
-    Ok(text)
+        .parse::<f64>()
+        .ok()
+        .map(|ms| ms / 1000.0)
 }
 
 #[cfg(test)]

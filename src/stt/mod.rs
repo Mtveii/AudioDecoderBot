@@ -196,7 +196,7 @@ pub async fn transcribe_file(
                         error = %err,
                         "Groq failed; using explicitly enabled local fallback"
                     );
-                    transcribe_local(&wav_path, lang.as_deref()).await?
+                    transcribe_local(config, &wav_path, lang.as_deref()).await?
                 }
             }
         }
@@ -209,7 +209,7 @@ pub async fn transcribe_file(
             );
             client.transcribe(&wav_path, lang.as_deref()).await?
         }
-        _ => transcribe_local(&wav_path, lang.as_deref()).await?,
+        _ => transcribe_local(config, &wav_path, lang.as_deref()).await?,
     };
 
     Ok(text.trim().to_string())
@@ -217,13 +217,21 @@ pub async fn transcribe_file(
 
 /// Порт `stt.py:318` — локальная транскрибация.
 #[cfg(feature = "local-stt")]
-async fn transcribe_local(wav_path: &Path, lang: Option<&str>) -> Result<String, AppError> {
-    local::transcribe_local(wav_path, lang).await
+async fn transcribe_local(
+    config: &Config,
+    wav_path: &Path,
+    lang: Option<&str>,
+) -> Result<String, AppError> {
+    local::transcribe_local(config, wav_path, lang).await
 }
 
 /// Без feature `local-stt` локальная модель недоступна — ошибка с объяснением.
 #[cfg(not(feature = "local-stt"))]
-async fn transcribe_local(_wav_path: &Path, _lang: Option<&str>) -> Result<String, AppError> {
+async fn transcribe_local(
+    _config: &Config,
+    _wav_path: &Path,
+    _lang: Option<&str>,
+) -> Result<String, AppError> {
     Err(AppError::Runtime(
         "локальная транскрибация недоступна: сборка без feature local-stt".to_string(),
     ))

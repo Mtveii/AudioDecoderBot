@@ -6,6 +6,15 @@ use chrono::Local;
 use crate::cache::MediaType;
 use crate::error::AppError;
 
+/// Общий лок для операций с медиа-хранилищем — порт `MEDIA_STORAGE_LOCK` (`bot.py:86`).
+static MEDIA_STORAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn storage_lock() -> std::sync::MutexGuard<'static, ()> {
+    MEDIA_STORAGE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Расширения, принимаемые для document. Порт `AUDIO_DOC_EXTS` (`bot.py:186`).
 pub const AUDIO_DOC_EXTS: [&str; 13] = [
     ".mp3", ".m4a", ".wav", ".ogg", ".oga", ".flac", ".aac", ".wma", ".opus", ".mp4", ".mov",
@@ -39,10 +48,7 @@ pub fn save_media_copy(
     media_dir: &Path,
     max_bytes: i64,
 ) -> Result<Option<PathBuf>, AppError> {
-    static MEDIA_STORAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = MEDIA_STORAGE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = storage_lock();
 
     let source_size = std::fs::metadata(input_path)?.len() as i64;
     if source_size > max_bytes {
@@ -151,6 +157,7 @@ pub struct CleanupResult {
 /// Отсчёт идёт по mtime файла, а не по имени каталога. Пустые каталоги
 /// удаляются после прохода по файлам.
 pub fn cleanup_media(media_dir: &Path, retention_days: i64) -> CleanupResult {
+    let _guard = storage_lock();
     let days = retention_days.max(1);
     let cutoff = SystemTime::now()
         .checked_sub(std::time::Duration::from_secs(days as u64 * 86_400))

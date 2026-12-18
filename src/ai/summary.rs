@@ -8,13 +8,13 @@ pub async fn summarize(
     text: &str,
     lang: Option<&str>,
     model: Option<&str>,
-) -> String {
+) -> Result<String, crate::error::AppError> {
     if text.trim().is_empty() {
-        return text.to_string();
+        return Ok(text.to_string());
     }
     let raw = strip_header(text);
     if raw.chars().count() < 300 {
-        return String::new();
+        return Ok(String::new());
     }
     let truncated = if raw.chars().count() > 3500 {
         let value: String = raw.chars().take(3500).collect();
@@ -23,7 +23,7 @@ pub async fn summarize(
         raw.clone()
     };
 
-    let lang_hint = match lang.filter(|value| *value != "auto") {
+    let lang_hint = match lang.filter(|value| !value.is_empty() && *value != "auto") {
         Some(lang) => format!("\nЯзык: {lang}."),
         None => String::new(),
     };
@@ -38,10 +38,10 @@ pub async fn summarize(
     };
 
     match chat_with_fallback(config, http, &request).await {
-        Ok(result) => result.text,
+        Ok(result) => Ok(result.text),
         Err(err) => {
             tracing::warn!(error = %err, "summary failed");
-            String::new()
+            Err(err)
         }
     }
 }
@@ -54,6 +54,6 @@ mod tests {
     async fn short_text_returns_empty() {
         let config = Config::from_env();
         let result = summarize(&config, &reqwest::Client::new(), "коротко", None, None).await;
-        assert!(result.is_empty());
+        assert!(result.unwrap().is_empty());
     }
 }

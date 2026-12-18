@@ -8,20 +8,20 @@ pub async fn proofread(
     text: &str,
     lang: Option<&str>,
     model: Option<&str>,
-) -> String {
+) -> Result<String, crate::error::AppError> {
     if text.trim().is_empty() {
-        return text.to_string();
+        return Ok(text.to_string());
     }
     let raw = strip_header(text);
     if raw.chars().count() < 3 {
-        return text.to_string();
+        return Ok(text.to_string());
     }
 
-    let lang_hint = match lang.filter(|value| *value != "auto") {
+    let lang_hint = match lang.filter(|value| !value.is_empty() && *value != "auto") {
         Some(lang) => format!("\nЯзык текста: {lang}. Исправляй с учётом этого языка."),
         None => String::new(),
     };
-    let truncated = if raw.chars().count() as f64 > 3500_f64 * 1.6 {
+    let truncated = if raw.chars().count() > 3500 {
         let value: String = raw.chars().take(3500).collect();
         format!("{value}...")
     } else {
@@ -42,11 +42,11 @@ pub async fn proofread(
         Ok(result) => {
             let mut fixed = result.text;
             if fixed.is_empty() {
-                return text.to_string();
+                return Ok(text.to_string());
             }
             if fixed.chars().count() > raw.chars().count() * 16 / 10 {
                 tracing::warn!(used = %result.used, "checker too long — keeping original");
-                return text.to_string();
+                return Ok(text.to_string());
             }
             let chars: Vec<char> = fixed.chars().collect();
             if chars.len() >= 2
@@ -55,11 +55,11 @@ pub async fn proofread(
             {
                 fixed = strip_surrounding_quotes(&fixed);
             }
-            fixed
+            Ok(fixed)
         }
         Err(err) => {
             tracing::warn!(error = %err, "checker failed");
-            text.to_string()
+            Err(err)
         }
     }
 }
@@ -101,6 +101,6 @@ mod tests {
     async fn short_text_is_returned_as_is() {
         let config = Config::from_env();
         let result = proofread(&config, &reqwest::Client::new(), "да", None, None).await;
-        assert_eq!(result, "да");
+        assert_eq!(result.unwrap(), "да");
     }
 }

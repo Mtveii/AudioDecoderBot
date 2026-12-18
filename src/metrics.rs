@@ -30,7 +30,7 @@ pub async fn collect(config: &Config, db: Option<&Db>) -> Metrics {
     let mut system = System::new();
     system.refresh_memory();
     system.refresh_cpu_all();
-    let pid = std::process::id();
+    let pid = find_bot_pid().unwrap_or_else(std::process::id);
     let process = sysinfo::Pid::from_u32(pid);
     let bot_rss_mb = system
         .process(process)
@@ -132,23 +132,59 @@ fn media_usage(root: &Path) -> (i64, f64) {
     (files, bytes as f64 / 1024.0 / 1024.0)
 }
 
+/// Ищет PID запущенного бота по cmdline — порт поиска `run.py`/`bot.py` в `metrics.py`.
+fn find_bot_pid() -> Option<u32> {
+    let own = std::process::id();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = entry.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == own {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let cmdline = String::from_utf8_lossy(&cmdline);
+        if cmdline.contains("audio-decoder-bot") {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// Форматирование `float` как в Python (`10.0`, а не `10`).
+fn py_float(value: f64) -> String {
+    let text = value.to_string();
+    if text.contains('.') || text.contains('e') || text.contains('E') {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
 /// Порт CLI-режима `metrics.py` — печатает метрики построчно и выходит.
 pub async fn print_cli(config: &Config, db: Option<&Db>) {
     let metrics = collect(config, db).await;
-    println!("BOT_PID {}", metrics.bot_pid);
-    println!("BOT_RSS_MB {}", metrics.bot_rss_mb);
-    println!("BOT_CPU_PCT {}", metrics.bot_cpu_pct);
+    if find_bot_pid().is_some() {
+        println!("BOT_PID {}", metrics.bot_pid);
+        println!("BOT_RSS_MB {}", py_float(metrics.bot_rss_mb));
+        println!("BOT_CPU_PCT {}", py_float(metrics.bot_cpu_pct));
+    } else {
+        println!("BOT_PROC_NOT_FOUND");
+    }
     println!("RAM_TOTAL_MB {}", metrics.ram_total_mb);
     println!("RAM_USED_MB {}", metrics.ram_used_mb);
-    println!("RAM_PCT {}", metrics.ram_pct);
-    println!("DISK_TOTAL_GB {}", metrics.disk_total_gb);
-    println!("DISK_USED_GB {}", metrics.disk_used_gb);
-    println!("DISK_FREE_GB {}", metrics.disk_free_gb);
+    println!("RAM_PCT {}", py_float(metrics.ram_pct));
+    println!("DISK_TOTAL_GB {}", py_float(metrics.disk_total_gb));
+    println!("DISK_USED_GB {}", py_float(metrics.disk_used_gb));
+    println!("DISK_FREE_GB {}", py_float(metrics.disk_free_gb));
     println!("USERS {}", metrics.users);
     println!("EVENTS {}", metrics.events);
     println!("CACHE {}", metrics.cache);
     println!("MEDIA_FILES {}", metrics.media_files);
-    println!("MEDIA_MB {}", metrics.media_mb);
+    println!("MEDIA_MB {}", py_float(metrics.media_mb));
 }
 
 /// Axum-хендлер `GET /metrics` — JSON.

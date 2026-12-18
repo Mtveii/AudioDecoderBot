@@ -117,15 +117,13 @@ fn profile_kb(profile: &UserProfile, config: &Config) -> InlineKeyboardMarkup {
         ("boosted", "Расширенный (20/мин)".to_string()),
         ("unlimited", "Без лимита".to_string()),
     ];
-    rows.push(
-        tiers
-            .iter()
-            .map(|(tier, label)| {
-                let prefix = if profile.tier == *tier { "✅ " } else { "" };
-                callback(format!("{prefix}{label}"), format!("adm:tier:{id}:{tier}"))
-            })
-            .collect(),
-    );
+    for (tier, label) in tiers {
+        let prefix = if profile.tier == tier { "✅ " } else { "" };
+        rows.push(vec![callback(
+            format!("{prefix}{label}"),
+            format!("adm:tier:{id}:{tier}"),
+        )]);
+    }
     rows.push(vec![callback("◀️ К списку", "adm:users:most:0")]);
     InlineKeyboardMarkup::new(rows)
 }
@@ -206,6 +204,23 @@ fn display_name(username: Option<&str>, first_name: Option<&str>, fallback: &str
     }
 }
 
+fn history_display_name(profile: Option<&crate::db::UserProfile>, user_id: &str) -> String {
+    if let Some(profile) = profile {
+        let displayed = display_name(
+            profile.username.as_deref(),
+            profile.first_name.as_deref(),
+            "",
+        );
+        if !displayed.is_empty() {
+            return displayed;
+        }
+    }
+    if user_id.starts_with('@') {
+        return user_id.to_string();
+    }
+    "Пользователь".to_string()
+}
+
 fn tier_label(tier: &str, _config: &Config) -> &'static str {
     match tier {
         "standard" => "обычный",
@@ -282,6 +297,7 @@ pub async fn send_admin_panel(
         stats.week
     );
     bot.send_message(msg.chat.id, text)
+        .parse_mode(ParseMode::Html)
         .reply_markup(admin_kb())
         .await?;
     Ok(())
@@ -485,20 +501,7 @@ pub async fn send_hist_page(
     } else {
         None
     };
-    let name = if user_id.starts_with('@') {
-        user_id.to_string()
-    } else {
-        profile
-            .as_ref()
-            .map(|profile| {
-                display_name(
-                    profile.username.as_deref(),
-                    profile.first_name.as_deref(),
-                    "",
-                )
-            })
-            .unwrap_or_else(|| "Пользователь".to_string())
-    };
+    let name = history_display_name(profile.as_ref(), user_id);
     let lines = if rows.is_empty() {
         vec![format!(
             "Нет сохранённой истории для <b>{}</b>",
@@ -551,20 +554,7 @@ pub async fn send_media_page(
     } else {
         None
     };
-    let name = if user_id.starts_with('@') {
-        user_id.to_string()
-    } else {
-        profile
-            .as_ref()
-            .map(|profile| {
-                display_name(
-                    profile.username.as_deref(),
-                    profile.first_name.as_deref(),
-                    "",
-                )
-            })
-            .unwrap_or_else(|| "Пользователь".to_string())
-    };
+    let name = history_display_name(profile.as_ref(), user_id);
 
     if rows.is_empty() {
         let markup = if total == 0 {
@@ -588,6 +578,7 @@ pub async fn send_media_page(
         let num = page * 10 + index as i64 + 1;
         let duration = row
             .duration
+            .filter(|value| *value > 0.0)
             .map(|value| format!(" {}с", value as i64))
             .unwrap_or_default();
         let preview =
@@ -992,6 +983,7 @@ async fn send_media_file(
         };
         sent = result.is_ok();
     }
+    let mut local_error: Option<String> = None;
     if !sent {
         if let Some(path) = event
             .local_path
@@ -1031,14 +1023,17 @@ async fn send_media_file(
                     .map(|_| ())
             };
             sent = result.is_ok();
+            if let Err(error) = result {
+                local_error = Some(error.to_string());
+            }
         }
     }
     if !sent {
-        bot.send_message(
-            message.chat.id,
-            "Файл недоступен (file_id протух и нет локальной копии)",
-        )
-        .await?;
+        let text = match local_error {
+            Some(error) => format!("❌ Не удалось отправить файл: {error}"),
+            None => "Файл недоступен (file_id протух и нет локальной копии)".to_string(),
+        };
+        bot.send_message(message.chat.id, text).await?;
     }
     Ok(())
 }
@@ -1065,7 +1060,11 @@ async fn export_csv_page(
                 .await?;
             let _ = tokio::fs::remove_file(path).await;
         }
-        _ => {
+        Err(error) => {
+            bot.send_message(message.chat.id, format!("❌ Ошибка: {error}"))
+                .await?;
+        }
+        Ok(_) => {
             bot.send_message(message.chat.id, "Нет данных для CSV")
                 .await?;
         }
@@ -1080,6 +1079,7 @@ pub fn command_router() -> UpdateHandler<BotError> {
             msg.text()
                 .and_then(|text| text.split_whitespace().next())
                 .and_then(|command| command.strip_prefix('/'))
+                .map(|command| command.split('@').next().unwrap_or(command))
                 .is_some_and(|command| {
                     matches!(
                         command,
@@ -1111,7 +1111,8 @@ async fn denied(bot: &Bot, msg: &Message, state: &Arc<BotState>) -> Result<bool,
     if msg
         .text()
         .and_then(|text| text.split_whitespace().next())
-        .is_some_and(|command| command == "/admin" || command.starts_with("/admin@"))
+        .and_then(|command| command.split('@').next())
+        .is_some_and(|command| command == "/admin" || command == "/status")
     {
         bot.send_message(
             msg.chat.id,
@@ -1131,6 +1132,10 @@ fn command_name(msg: &Message) -> String {
         .to_lowercase()
 }
 
+fn command_first_arg(msg: &Message) -> Option<String> {
+    msg.text()?.split_whitespace().nth(1).map(str::to_string)
+}
+
 fn command_arg(msg: &Message) -> Option<String> {
     let text = msg.text()?;
     let mut parts = text.splitn(2, char::is_whitespace);
@@ -1147,7 +1152,9 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
         "admin" => send_admin_panel(&bot, &state, &msg).await?,
         "status" => match status::get_bot_status(&state, state.db.as_deref()).await {
             Ok(text) => {
-                bot.send_message(msg.chat.id, text).await?;
+                bot.send_message(msg.chat.id, text)
+                    .parse_mode(ParseMode::Html)
+                    .await?;
             }
             Err(_) => {
                 bot.send_message(
@@ -1159,7 +1166,7 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
         },
         "users" => send_users_page(&bot, &state, &msg, 0, "most", true).await?,
         "history" => {
-            if let Some(target) = command_arg(&msg) {
+            if let Some(target) = command_first_arg(&msg) {
                 send_hist_page(&bot, &state, &msg, &target, 0, false).await?;
             } else {
                 send_feed_page(&bot, &state, &msg, 0, true).await?;

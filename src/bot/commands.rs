@@ -128,10 +128,13 @@ fn command_start() -> UpdateHandler<RequestError> {
                 Some(kb) => {
                     bot.send_message(msg.chat.id, texts::START_TEXT)
                         .reply_markup(kb)
+                        .reply_to(msg.id)
                         .await?;
                 }
                 None => {
-                    bot.send_message(msg.chat.id, texts::START_TEXT).await?;
+                    bot.send_message(msg.chat.id, texts::START_TEXT)
+                        .reply_to(msg.id)
+                        .await?;
                 }
             }
             Ok(())
@@ -139,6 +142,7 @@ fn command_start() -> UpdateHandler<RequestError> {
 }
 
 /// `/help`. Порт `cmd_help` (`bot.py:704`).
+#[allow(deprecated)]
 fn command_help() -> UpdateHandler<RequestError> {
     Update::filter_message()
         .filter(|msg: Message| {
@@ -150,6 +154,7 @@ fn command_help() -> UpdateHandler<RequestError> {
                 msg.chat.id,
                 texts::help_text(&state.config, &state.prefs, user_id),
             )
+            .parse_mode(ParseMode::Markdown)
             .await?;
             Ok(())
         })
@@ -170,6 +175,14 @@ fn command_about() -> UpdateHandler<RequestError> {
             bot.send_message(msg.chat.id, texts::about_text(&state.config))
                 .parse_mode(ParseMode::Html)
                 .reply_markup(kb)
+                .link_preview_options(teloxide::types::LinkPreviewOptions {
+                    is_disabled: true,
+                    url: None,
+                    prefer_small_media: false,
+                    prefer_large_media: false,
+                    show_above_text: false,
+                })
+                .reply_to(msg.id)
                 .await?;
             Ok(())
         })
@@ -196,6 +209,7 @@ fn command_auto() -> UpdateHandler<RequestError> {
                 .set_user_lang(user_id, None)
                 .map_err(prefs_error)?;
             bot.send_message(msg.chat.id, "✅ Язык сброшен в автоопределение (auto).")
+                .reply_to(msg.id)
                 .await?;
 
             let target = transcribe::target_media(&state, &msg);
@@ -354,7 +368,8 @@ fn command_check() -> UpdateHandler<RequestError> {
 
             if target_text.trim().chars().count() < 5 {
                 bot.send_message(msg.chat.id, "❌ Текст слишком короткий для проверки.")
-                    .await?;
+                                        .reply_to(msg.id)
+.await?;
                 return Ok(());
             }
 
@@ -373,6 +388,19 @@ fn command_check() -> UpdateHandler<RequestError> {
                 None,
             )
             .await;
+
+            let fixed = match fixed {
+                Ok(fixed) => fixed,
+                Err(error) => {
+                    bot.edit_message_text(
+                        status.chat.id,
+                        status.id,
+                        format!("❌ Ошибка проверки: {error}"),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
 
             if fixed.trim() == target_text.trim() {
                 bot.edit_message_text(
@@ -439,7 +467,7 @@ fn command_summary() -> UpdateHandler<RequestError> {
 
             if let Some(reply) = msg.reply_to_message() {
                 if let Some(text) = reply.text() {
-                    if is_bot_result_text(text) {
+                    if is_summary_result_text(text) {
                         target_text = Some(crate::ai::strip_header(text).to_string());
                         lang_hint = state.prefs.get_user_lang(user_id);
                     }
@@ -489,6 +517,15 @@ fn command_summary() -> UpdateHandler<RequestError> {
             )
             .await;
 
+            let out = match out {
+                Ok(out) => out,
+                Err(error) => {
+                    bot.edit_message_text(status.chat.id, status.id, format!("❌ Ошибка: {error}"))
+                        .await?;
+                    return Ok(());
+                }
+            };
+
             if out.trim().is_empty() {
                 bot.edit_message_text(status.chat.id, status.id, "❌ Не удалось сжать")
                     .await?;
@@ -519,7 +556,9 @@ fn command_summary() -> UpdateHandler<RequestError> {
 pub fn fallback_text() -> UpdateHandler<RequestError> {
     Update::filter_message()
         .filter(|msg: Message| {
-            msg.text().is_some() && !matches!(msg.chat.kind, teloxide::types::ChatKind::Public(_))
+            msg.text().is_some()
+                && msg.via_bot.is_none()
+                && !matches!(msg.chat.kind, teloxide::types::ChatKind::Public(_))
         })
         .endpoint(|bot: Bot, msg: Message| async move {
             if let Some(text) = msg.text() {
@@ -528,11 +567,13 @@ pub fn fallback_text() -> UpdateHandler<RequestError> {
                         return Ok(());
                     }
                     bot.send_message(msg.chat.id, texts::UNKNOWN_COMMAND_TEXT)
+                        .reply_to(msg.id)
                         .await?;
                     return Ok(());
                 }
             }
             bot.send_message(msg.chat.id, texts::SEND_MEDIA_HINT_TEXT)
+                .reply_to(msg.id)
                 .await?;
             Ok(())
         })
@@ -540,10 +581,11 @@ pub fn fallback_text() -> UpdateHandler<RequestError> {
 
 /// Текст бота, пригодный для проверки/пересказа. Порт `bot.py:864`.
 fn is_bot_result_text(text: &str) -> bool {
-    text.contains("📝 Текст:")
-        || text.contains("🎭 Текст")
-        || text.contains("✅ Проверено:")
-        || text.contains("📌 Кратко:")
+    text.contains("📝 Текст:") || text.contains("🎭 Текст") || text.contains("✅ Проверено:")
+}
+
+fn is_summary_result_text(text: &str) -> bool {
+    is_bot_result_text(text) || text.contains("📌 Кратко:")
 }
 
 /// Перерасшифровка медиа по file_id. Порт `process_transcription` с override.
@@ -598,7 +640,9 @@ async fn send_rate_limit(
         .unwrap_or_default();
     match check_access(state, user_id).await {
         AccessDecision::Blocked => {
-            bot.send_message(msg.chat.id, texts::BLOCKED_TEXT).await?;
+            bot.send_message(msg.chat.id, texts::BLOCKED_TEXT)
+                .reply_to(msg.id)
+                .await?;
         }
         AccessDecision::RateLimited(limit) => {
             let text = texts::RATE_LIMIT_TEXT.replace("{limit}", &limit.to_string());
@@ -607,6 +651,7 @@ async fn send_rate_limit(
                     &state.config.donate_url,
                     &state.config.donate_card,
                 ))
+                .reply_to(msg.id)
                 .await?;
         }
         AccessDecision::Allowed => {}
@@ -668,7 +713,8 @@ mod tests {
         assert!(is_bot_result_text("📝 Текст:\nпривет"));
         assert!(is_bot_result_text("🎭 Текст с интонацией:\nпривет"));
         assert!(is_bot_result_text("✅ Проверено:\nпривет"));
-        assert!(is_bot_result_text("📌 Кратко:\nпривет"));
+        assert!(!is_bot_result_text("📌 Кратко:\nпривет"));
+        assert!(is_summary_result_text("📌 Кратко:\nпривет"));
         assert!(!is_bot_result_text("обычный текст"));
     }
 }
