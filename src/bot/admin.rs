@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
+use teloxide::sugar::request::RequestReplyExt;
 use teloxide::types::{
     ChatId, FileId, InlineKeyboardButton, InlineKeyboardMarkup, MaybeInaccessibleMessage, ParseMode,
 };
@@ -233,7 +234,7 @@ fn profile_tier_label(tier: &str, config: &Config) -> String {
     match tier {
         "standard" => format!("обычный ({}/мин)", config.rate_limit_per_min),
         "boosted" => "расширенный (20/мин)".to_string(),
-        _ => "без лимита запросов в минуту".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -299,6 +300,7 @@ pub async fn send_admin_panel(
     bot.send_message(msg.chat.id, text)
         .parse_mode(ParseMode::Html)
         .reply_markup(admin_kb())
+        .reply_to(msg.id)
         .await?;
     Ok(())
 }
@@ -416,8 +418,8 @@ pub async fn send_user_profile(
         profile.week,
         profile.events_in_retention,
         profile.media_count,
-        html(Some(&profile.first_seen)),
-        html(Some(&profile.last_seen)),
+        html(Some(if profile.first_seen.is_empty() { "н/д" } else { &profile.first_seen })),
+        html(Some(if profile.last_seen.is_empty() { "н/д" } else { &profile.last_seen })),
         html(profile.lang.as_deref().filter(|lang| *lang != "auto").or(Some("auto"))),
         if profile.tone { "вкл." } else { "выкл." },
         state.config.event_retention_days,
@@ -657,6 +659,7 @@ async fn handle_callback(
     if let Err(error) = result {
         tracing::error!(error = %error, callback = %data, "admin callback failed");
         bot.send_message(message.chat.id, format!("❌ Ошибка: {error}"))
+            .reply_to(message.id)
             .await?;
     }
     Ok(())
@@ -923,12 +926,16 @@ async fn send_media_file(
     raw_id: &str,
 ) -> Result<(), BotError> {
     let Ok(event_id) = raw_id.parse::<i64>() else {
-        bot.send_message(message.chat.id, "❌ Неверный ID").await?;
+        bot.send_message(message.chat.id, "❌ Неверный ID")
+            .reply_to(message.id)
+            .await?;
         return Ok(());
     };
     let Some(db) = &state.db else { return Ok(()) };
     let Some(event) = db.get_event(event_id).await else {
-        bot.send_message(message.chat.id, "❌ Не найдено").await?;
+        bot.send_message(message.chat.id, "❌ Не найдено")
+            .reply_to(message.id)
+            .await?;
         return Ok(());
     };
     let admin_chat = ChatId(cb.from.id.0 as i64);
@@ -1033,7 +1040,9 @@ async fn send_media_file(
             Some(error) => format!("❌ Не удалось отправить файл: {error}"),
             None => "Файл недоступен (file_id протух и нет локальной копии)".to_string(),
         };
-        bot.send_message(message.chat.id, text).await?;
+        bot.send_message(message.chat.id, text)
+            .reply_to(message.id)
+            .await?;
     }
     Ok(())
 }
@@ -1055,17 +1064,22 @@ async fn export_csv_page(
                     .unwrap_or("history.csv")
                     .to_string(),
             );
-            bot.send_document(message.chat.id, file)
+            let result = bot
+                .send_document(message.chat.id, file)
                 .caption(format!("CSV {uid} до 500"))
-                .await?;
+                .reply_to(message.id)
+                .await;
             let _ = tokio::fs::remove_file(path).await;
+            result?;
         }
         Err(error) => {
             bot.send_message(message.chat.id, format!("❌ Ошибка: {error}"))
+                .reply_to(message.id)
                 .await?;
         }
         Ok(_) => {
             bot.send_message(message.chat.id, "Нет данных для CSV")
+                .reply_to(message.id)
                 .await?;
         }
     }
@@ -1154,6 +1168,7 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
             Ok(text) => {
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
+                    .reply_to(msg.id)
                     .await?;
             }
             Err(_) => {
@@ -1175,12 +1190,14 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
         "block" => {
             let Some(arg) = command_arg(&msg) else {
                 bot.send_message(msg.chat.id, "Использование: /block <user_id или @username>")
+                    .reply_to(msg.id)
                     .await?;
                 return Ok(());
             };
             let Some(db) = &state.db else { return Ok(()) };
             let Some(uid) = db.resolve_user_id(&arg).await else {
                 bot.send_message(msg.chat.id, "Пользователь не найден")
+                    .reply_to(msg.id)
                     .await?;
                 return Ok(());
             };
@@ -1189,9 +1206,11 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
             };
             if db.block_user(uid_num).await {
                 bot.send_message(msg.chat.id, format!("⛔ Пользователь {uid} заблокирован"))
+                    .reply_to(msg.id)
                     .await?;
             } else {
                 bot.send_message(msg.chat.id, "Не удалось заблокировать (stats недоступен)")
+                    .reply_to(msg.id)
                     .await?;
             }
         }
@@ -1211,6 +1230,7 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
             }
             let Some(uid) = uid else {
                 bot.send_message(msg.chat.id, "Пользователь не найден")
+                    .reply_to(msg.id)
                     .await?;
                 return Ok(());
             };
@@ -1219,20 +1239,25 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
             };
             if db.unblock_user(uid_num).await {
                 bot.send_message(msg.chat.id, format!("✅ Пользователь {uid} разблокирован"))
+                    .reply_to(msg.id)
                     .await?;
             } else {
                 bot.send_message(msg.chat.id, "Не удалось разблокировать")
+                    .reply_to(msg.id)
                     .await?;
             }
         }
         "blocked" => {
             let Some(db) = &state.db else {
-                bot.send_message(msg.chat.id, "stats недоступен").await?;
+                bot.send_message(msg.chat.id, "stats недоступен")
+                    .reply_to(msg.id)
+                    .await?;
                 return Ok(());
             };
             let ids = db.list_blocked().await;
             if ids.is_empty() {
                 bot.send_message(msg.chat.id, "Список заблокированных пуст")
+                    .reply_to(msg.id)
                     .await?;
             } else {
                 bot.send_message(
@@ -1278,20 +1303,25 @@ async fn handle_command(bot: Bot, state: Arc<BotState>, msg: Message) -> Result<
             };
             let Some(target) = cleanup::safe_relative_path(&state.config.media_dir, &rel) else {
                 bot.send_message(msg.chat.id, "❌ Недопустимый путь")
+                    .reply_to(msg.id)
                     .await?;
                 return Ok(());
             };
             if !target.is_file() {
-                bot.send_message(msg.chat.id, "Файл не найден").await?;
+                bot.send_message(msg.chat.id, "Файл не найден")
+                    .reply_to(msg.id)
+                    .await?;
                 return Ok(());
             }
             match tokio::fs::remove_file(&target).await {
                 Ok(()) => {
                     bot.send_message(msg.chat.id, format!("🗑 Удалён: {rel}"))
+                        .reply_to(msg.id)
                         .await?;
                 }
                 Err(error) => {
                     bot.send_message(msg.chat.id, format!("❌ Ошибка: {error}"))
+                        .reply_to(msg.id)
                         .await?;
                 }
             }

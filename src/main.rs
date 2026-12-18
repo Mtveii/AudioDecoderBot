@@ -18,6 +18,7 @@ fn init_tracing() {
 
 #[tokio::main]
 async fn main() {
+    let _ = audio_decoder_bot::bot::status::START_TIME.set(std::time::Instant::now());
     init_tracing();
 
     // .env подгружается один раз, как `load_dotenv()` в `config.py:3`.
@@ -72,8 +73,6 @@ async fn main() {
         println!("ffmpeg not found - install ffmpeg");
         std::process::exit(1);
     }
-
-    let _ = audio_decoder_bot::bot::status::START_TIME.set(std::time::Instant::now());
 
     let prefs = Arc::new(prefs::Prefs::new(config.user_prefs_path.clone()));
     if let Err(err) = prefs.load() {

@@ -414,17 +414,31 @@ fn command_check() -> UpdateHandler<RequestError> {
 
             let full = format!("✅ Проверено:\n{}", fixed.trim());
             let chunks = crate::bot::pipeline::split_message(&full);
-            let mut first = true;
-            for chunk in chunks {
-                if first {
-                    bot.edit_message_text(status.chat.id, status.id, chunk).await?;
-                    first = false;
-                } else {
-                    bot.send_message(status_target.chat.id, chunk)
-                        .reply_to(status_target.id)
-                        .await?;
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(0.2)).await;
+            let send_result: Result<(), teloxide::RequestError> = async {
+                let mut first = true;
+                for chunk in chunks {
+                    if first {
+                        bot.edit_message_text(status.chat.id, status.id, chunk).await?;
+                        first = false;
+                    } else {
+                        bot.send_message(status_target.chat.id, chunk)
+                            .reply_to(status_target.id)
+                            .await?;
+                        tokio::time::sleep(std::time::Duration::from_secs_f64(0.2)).await;
+                    }
                 }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = send_result {
+                let _ = bot
+                    .edit_message_text(
+                        status.chat.id,
+                        status.id,
+                        format!("❌ Не удалось отправить: {error}"),
+                    )
+                    .await;
+                return Ok(());
             }
 
             if user_id > 0 {
@@ -534,17 +548,31 @@ fn command_summary() -> UpdateHandler<RequestError> {
 
             let full = format!("📌 Кратко:\n{}", out.trim());
             let chunks = crate::bot::pipeline::split_message(&full);
-            let mut first = true;
-            for chunk in chunks {
-                if first {
-                    bot.edit_message_text(status.chat.id, status.id, chunk)
-                        .await?;
-                    first = false;
-                } else {
-                    bot.send_message(status_target.chat.id, chunk)
-                        .reply_to(status_target.id)
-                        .await?;
+            let send_result: Result<(), teloxide::RequestError> = async {
+                let mut first = true;
+                for chunk in chunks {
+                    if first {
+                        bot.edit_message_text(status.chat.id, status.id, chunk)
+                            .await?;
+                        first = false;
+                    } else {
+                        bot.send_message(status_target.chat.id, chunk)
+                            .reply_to(status_target.id)
+                            .await?;
+                    }
                 }
+                Ok(())
+            }
+            .await;
+            if let Err(error) = send_result {
+                let _ = bot
+                    .edit_message_text(
+                        status.chat.id,
+                        status.id,
+                        format!("❌ Не удалось отправить: {error}"),
+                    )
+                    .await;
+                return Ok(());
             }
             Ok(())
         })

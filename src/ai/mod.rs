@@ -144,11 +144,7 @@ pub async fn chat_with_fallback(
             ));
         }
         if !config.openai_api_key.is_empty() {
-            providers.push((
-                "openai",
-                "gpt-4o-mini".to_string(),
-                OPENAI_BASE_URL.to_string(),
-            ));
+            providers.push(("openai", "gpt-4o-mini".to_string(), openai_base_url()));
         }
     }
 
@@ -203,7 +199,12 @@ pub async fn chat_with_fallback(
 const GROQ_BASE_URL: &str = "https://api.groq.com/openai/v1";
 const CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
 const MISTRAL_BASE_URL: &str = "https://api.mistral.ai/v1";
-const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+fn openai_base_url() -> String {
+    std::env::var("OPENAI_BASE_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+}
 
 fn api_key_for<'a>(config: &'a Config, provider: &str) -> &'a str {
     match provider {
