@@ -78,14 +78,17 @@ jobs:
   sqlx:
     name: cargo sqlx prepare --check
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: "sqlite:/tmp/sqlx-check.db"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install build dependencies for whisper-rs
         run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential clang cmake pkg-config libssl-dev
       - uses: Swatinem/rust-cache@v2
+      - run: touch /tmp/sqlx-check.db
       - run: cargo install sqlx-cli --no-default-features --features sqlite,rustls --locked
-      - run: cargo sqlx prepare --check --all-features
+      - run: cargo sqlx prepare --check -- --all-features
 
   build:
     name: cargo build --release --locked
