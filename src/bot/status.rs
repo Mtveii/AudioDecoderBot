@@ -173,7 +173,6 @@ pub async fn get_bot_status(state: &BotState, db: Option<&Db>) -> Result<String,
     system.refresh_cpu_all();
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let pid = std::process::id();
-    let pid = std::process::id();
     let process = sysinfo::Pid::from_u32(pid);
     let proc_cpu = system.process(process).map(|proc| proc.cpu_usage() as f64);
     let proc_memory = system.process(process).map(|proc| proc.memory());

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
 use teloxide::prelude::*;
-use teloxide::types::{MaybeInaccessibleMessage};
+use teloxide::types::MaybeInaccessibleMessage;
 use teloxide::RequestError;
 
 use crate::bot::keyboards;
