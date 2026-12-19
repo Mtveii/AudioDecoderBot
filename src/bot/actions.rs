@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
-use teloxide::net::Download;
 use teloxide::prelude::*;
-use teloxide::types::{FileId, MaybeInaccessibleMessage};
+use teloxide::types::{MaybeInaccessibleMessage};
 use teloxide::RequestError;
-use tokio::io::AsyncWriteExt;
 
 use crate::bot::keyboards;
 use crate::bot::pipeline;
@@ -339,17 +337,9 @@ async fn retranscribe_with_lang(
     let tmpdir = tempfile::TempDir::new()?;
     let tmp_path = tmpdir.path().join("audio.ogg");
 
-    let file = bot
-        .get_file(FileId(file_id.to_string()))
+    crate::bot::transcribe::download_to(bot, file_id, &tmp_path)
         .await
         .map_err(|error| crate::error::AppError::Runtime(error.to_string()))?;
-    let mut out = tokio::fs::File::create(&tmp_path)
-        .await
-        .map_err(crate::error::AppError::Io)?;
-    bot.download_file(&file.path, &mut out)
-        .await
-        .map_err(|error| crate::error::AppError::Runtime(error.to_string()))?;
-    out.flush().await.map_err(crate::error::AppError::Io)?;
 
     let size_mb = std::fs::metadata(&tmp_path)
         .map(|meta| meta.len())

@@ -122,7 +122,7 @@ pub fn chat_type_name(chat: &Chat) -> &'static str {
 }
 
 /// Скачивает файл Telegram во временный файл.
-async fn download_to(bot: &Bot, file_id: &str, dest: &Path) -> Result<(), AppError> {
+pub(crate) async fn download_to(bot: &Bot, file_id: &str, dest: &Path) -> Result<(), AppError> {
     let file = bot.get_file(FileId(file_id.to_string())).await?;
     let mut out = tokio::fs::File::create(dest).await?;
     bot.download_file(&file.path, &mut out)
@@ -275,14 +275,24 @@ async fn run_pipeline(
         return Ok(());
     }
 
-    let saved_path: Option<PathBuf> = crate::bot::media::save_media_copy(
-        input_path,
-        user_id,
-        media_message_id,
-        media.media_type,
-        &state.config.media_dir,
-        state.config.max_media_storage_bytes(),
-    )
+    // Сохранение копии медиа — блокирующий файловый I/O, выносим в spawn_blocking.
+    let media_dir = state.config.media_dir.clone();
+    let input_path = input_path.to_path_buf();
+    let max_bytes = state.config.max_media_storage_bytes();
+    let media_type = media.media_type;
+    let input_path_for_copy = input_path.clone();
+    let saved_path: Option<PathBuf> = tokio::task::spawn_blocking(move || {
+        crate::bot::media::save_media_copy(
+            &input_path_for_copy,
+            user_id,
+            media_message_id,
+            media_type,
+            &media_dir,
+            max_bytes,
+        )
+        .unwrap_or(None)
+    })
+    .await
     .unwrap_or(None);
 
     // Транскрибация: кэш по file_id → verbose для длинных → обычный STT.
@@ -298,16 +308,16 @@ async fn run_pipeline(
                 let result = if pipeline::use_verbose(duration)
                     && state.config.effective_mode() == crate::config::STT_MODE_GROQ
                 {
-                    match transcribe_verbose(state, input_path, eff_lang).await {
+                    match transcribe_verbose(state, &input_path, eff_lang).await {
                         Ok(value) => Ok(value),
                         Err(error) => {
                             tracing::warn!(error = %error, "verbose failed, fallback normal");
-                            stt::transcribe_file(&state.config, &state.http, input_path, eff_lang)
+                            stt::transcribe_file(&state.config, &state.http, &input_path, eff_lang)
                                 .await
                         }
                     }
                 } else {
-                    stt::transcribe_file(&state.config, &state.http, input_path, eff_lang).await
+                    stt::transcribe_file(&state.config, &state.http, &input_path, eff_lang).await
                 };
                 drop(permit);
                 match result {

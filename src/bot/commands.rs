@@ -103,14 +103,78 @@ pub async fn rate_limit_exceeded(state: &Arc<BotState>, user_id: i64) -> bool {
 /// `fallback_text` **обязан** быть последней веткой — иначе он съест `/admin`.
 pub fn message_router() -> UpdateHandler<RequestError> {
     Update::filter_message()
+        .branch(command_basic())
         .branch(command_start())
         .branch(command_help())
         .branch(command_about())
+        .branch(command_status())
         .branch(command_auto())
         .branch(command_ton())
         .branch(command_dynamic_lang())
         .branch(command_check())
         .branch(command_summary())
+}
+
+/// Прямой обработчик базовых команд. Не полагается на вложенное ветвление
+/// teloxide-хендлеров, которое в polling-режиме оставляло команды без ответа.
+fn command_basic() -> UpdateHandler<RequestError> {
+    Update::filter_message()
+        .filter(|msg: Message| {
+            matches!(
+                command_name(message_text(&msg).unwrap_or_default()).as_deref(),
+                Some("start") | Some("help") | Some("about")
+            )
+        })
+        .endpoint(|bot: Bot, state: Arc<BotState>, msg: Message| async move {
+            match command_name(message_text(&msg).unwrap_or_default()).as_deref() {
+                Some("start") => {
+                    let kb = keyboards::sibling_kb(
+                        &state.config.sibling_bot_username,
+                        &state.config.sibling_bot_label,
+                    );
+                    if let Some(kb) = kb {
+                        bot.send_message(msg.chat.id, texts::START_TEXT)
+                            .reply_markup(kb)
+                            .reply_to(msg.id)
+                            .await?;
+                    } else {
+                        bot.send_message(msg.chat.id, texts::START_TEXT)
+                            .reply_to(msg.id)
+                            .await?;
+                    }
+                }
+                Some("help") => {
+                    let user_id = msg.from.as_ref().map(|user| user.id.0 as i64);
+                    bot.send_message(
+                        msg.chat.id,
+                        texts::help_text(&state.config, &state.prefs, user_id),
+                    )
+                    .parse_mode(ParseMode::MarkdownV2)
+                    .await?;
+                }
+                Some("about") => {
+                    let sibling = keyboards::sibling_kb(
+                        &state.config.sibling_bot_username,
+                        &state.config.sibling_bot_label,
+                    );
+                    let kb = keyboards::about_kb(&state.config.donate_url, sibling);
+                    bot.send_message(msg.chat.id, texts::about_text(&state.config))
+                        .parse_mode(ParseMode::Html)
+                        .reply_markup(kb)
+                        .link_preview_options(teloxide::types::LinkPreviewOptions {
+                            is_disabled: true,
+                            url: None,
+                            prefer_small_media: false,
+                            prefer_large_media: false,
+                            show_above_text: false,
+                        })
+                        .reply_to(msg.id)
+                        .await?;
+                }
+                _ => return Ok(()),
+            }
+            Ok(())
+        })
 }
 
 /// `/start`. Порт `cmd_start` (`bot.py:696`).
@@ -184,6 +248,46 @@ fn command_about() -> UpdateHandler<RequestError> {
                 })
                 .reply_to(msg.id)
                 .await?;
+            Ok(())
+        })
+}
+
+/// `/status`. Порт `cmd_status` (`bot.py` — админ мониторинг).
+fn command_status() -> UpdateHandler<RequestError> {
+    Update::filter_message()
+        .filter(|msg: Message| {
+            command_name(message_text(&msg).unwrap_or_default()).as_deref() == Some("status")
+        })
+        .endpoint(|bot: Bot, state: Arc<BotState>, msg: Message| async move {
+            let user_id = msg
+                .from
+                .as_ref()
+                .map(|user| user.id.0 as i64)
+                .unwrap_or_default();
+            if !state.config.is_admin(user_id) {
+                bot.send_message(
+                    msg.chat.id,
+                    "⛔ Нет доступа. Проверьте ADMIN_IDS в настройках хостинга.",
+                )
+                .reply_to(msg.id)
+                .await?;
+                return Ok(());
+            }
+            match crate::bot::status::get_bot_status(&state, state.db.as_deref()).await {
+                Ok(text) => {
+                    bot.send_message(msg.chat.id, text)
+                        .parse_mode(ParseMode::Html)
+                        .reply_to(msg.id)
+                        .await?;
+                }
+                Err(_) => {
+                    bot.send_message(
+                        msg.chat.id,
+                        "❌ Не удалось собрать статус. Ошибка записана в лог.",
+                    )
+                    .await?;
+                }
+            }
             Ok(())
         })
 }
@@ -368,8 +472,8 @@ fn command_check() -> UpdateHandler<RequestError> {
 
             if target_text.trim().chars().count() < 5 {
                 bot.send_message(msg.chat.id, "❌ Текст слишком короткий для проверки.")
-                                        .reply_to(msg.id)
-.await?;
+                    .reply_to(msg.id)
+                    .await?;
                 return Ok(());
             }
 

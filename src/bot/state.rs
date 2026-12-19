@@ -52,6 +52,7 @@ impl BotState {
             .timeout(std::time::Duration::from_secs(600))
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()?;
+        let transcribe_concurrency = config.transcribe_concurrency;
         Ok(BotState {
             config,
             prefs,
@@ -59,7 +60,7 @@ impl BotState {
             cache: Arc::new(CacheStore::new()),
             rate_limiter: Arc::new(RateLimiter::new()),
             pacer: Arc::new(Pacer::new()),
-            transcribe_semaphore: Arc::new(Semaphore::new(2)),
+            transcribe_semaphore: Arc::new(Semaphore::new(transcribe_concurrency)),
             http,
             donate_state: Arc::new(Mutex::new(HashMap::new())),
             active_requests: Arc::new(Mutex::new(0)),

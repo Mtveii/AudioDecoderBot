@@ -30,6 +30,7 @@ pub async fn collect(config: &Config, db: Option<&Db>) -> Metrics {
     let mut system = System::new();
     system.refresh_memory();
     system.refresh_cpu_all();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let pid = find_bot_pid().unwrap_or_else(std::process::id);
     let process = sysinfo::Pid::from_u32(pid);
     let bot_rss_mb = system

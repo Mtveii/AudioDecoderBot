@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use teloxide::dispatching::UpdateHandler;
@@ -833,7 +833,7 @@ async fn dispatch_callback(
         }
         _ => {
             let parts: Vec<&str> = data.split(':').collect();
-            match parts.first().copied() {
+            match parts.get(1).copied() {
                 Some("users") => {
                     let (order, page) = match parts.len() {
                         3 => ("most", parts[2].parse::<i64>().unwrap_or(0)),
@@ -1064,12 +1064,20 @@ async fn export_csv_page(
                     .unwrap_or("history.csv")
                     .to_string(),
             );
+            // Scope guard: удаляем временный CSV-файл при выходе из блока,
+            // даже если отправка документа завершится ошибкой.
+            struct TempFile(PathBuf);
+            impl Drop for TempFile {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_file(&self.0);
+                }
+            }
+            let _temp = TempFile(path);
             let result = bot
                 .send_document(message.chat.id, file)
                 .caption(format!("CSV {uid} до 500"))
                 .reply_to(message.id)
                 .await;
-            let _ = tokio::fs::remove_file(path).await;
             result?;
         }
         Err(error) => {

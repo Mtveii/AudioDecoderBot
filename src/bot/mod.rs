@@ -30,36 +30,18 @@ pub type BotError = RequestError;
 /// **Критично:** ветка `fallback_text` обязана быть последней в
 /// `commands::message_router()`, иначе она съест `/admin` и прочие команды.
 pub fn schema() -> UpdateHandler<BotError> {
-    // Порт outer-мидлварей `_pace_user_updates` (`bot.py:123-124`) —
-    // растягиваем пачку апдейтов одного пользователя на 0.2 с каждый.
-    let paced = dptree::entry().inspect_async(
-        |update: teloxide::types::Update, state: Arc<BotState>| async move {
-            if let Some(user) = update.from() {
-                let delay = state.pacer.reserve(user.id.0 as i64);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-            }
-        },
-    );
-
-    let message_handler = donate::waiting_router()
+    dptree::entry()
+        .branch(donate::waiting_router())
         .branch(donate::command_router())
         .branch(admin::command_router())
         .branch(commands::message_router())
         .branch(media_router())
         .branch(donate::paid_router())
-        .branch(commands::fallback_text());
-
-    let callback_handler = actions::callback_router()
+        .branch(commands::fallback_text())
+        .branch(actions::callback_router())
         .branch(donate::callback_router())
-        .branch(admin::callback_router());
-    let payment_handler = donate::pre_checkout_router();
-
-    paced
-        .branch(message_handler)
-        .branch(callback_handler)
-        .branch(payment_handler)
+        .branch(admin::callback_router())
+        .branch(donate::pre_checkout_router())
 }
 
 /// Роутер медиа. Порт `handle_media` (`bot.py:1308`) и `handle_document` (`bot.py:1319`).
@@ -195,7 +177,8 @@ pub async fn run_polling(bot: Bot, state: Arc<BotState>) {
     let concurrency = state.config.update_concurrency_limit;
     let listener = Polling::builder(bot.clone())
         .timeout(std::time::Duration::from_secs(10))
-        .drop_pending_updates()
+        // Pending updates may contain commands sent during restart/deploy.
+        // Keep them so Telegram updates are never silently discarded.
         .build();
 
     let error_handler = Arc::new(|error: RequestError| async move {

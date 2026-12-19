@@ -116,10 +116,10 @@ async fn main() {
     };
     let cleanup_config = config.clone();
     let cleanup_db = db.clone();
-    tokio::spawn(async move {
+    let cleanup_handle = tokio::spawn(async move {
         cleanup_loop(cleanup_config, cleanup_db).await;
     });
-    tokio::spawn(async move {
+    let metrics_handle = tokio::spawn(async move {
         if let Err(err) = audio_decoder_bot::server::serve_with_metrics(port, metrics_state).await {
             tracing::warn!(error = %err, "health server failed");
         }
@@ -149,6 +149,10 @@ async fn main() {
     };
 
     bot::run_polling(bot, state).await;
+
+    // Останавливаем фоновые задачи при остановке бота.
+    cleanup_handle.abort();
+    metrics_handle.abort();
 }
 
 /// Порт `_cleanup_loop` (`bot.py:547`) — раз в 24 часа.
